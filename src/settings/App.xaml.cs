@@ -15,6 +15,15 @@ public partial class App : Application
             Shutdown();
             return;
         }
+        EventManager.RegisterClassHandler(
+            typeof(FrameworkElement),
+            UIElement.GotKeyboardFocusEvent,
+            new System.Windows.Input.KeyboardFocusChangedEventHandler((s, _) =>
+            {
+                if (s is FrameworkElement fe && fe.FocusVisualStyle != null)
+                    fe.FocusVisualStyle = null;
+            }),
+            handledEventsToo: true);
         base.OnStartup(e);
     }
 
