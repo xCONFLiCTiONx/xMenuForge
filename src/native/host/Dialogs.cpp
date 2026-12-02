@@ -635,6 +635,9 @@ void ShowAttributesDialog(const std::vector<std::wstring>& paths) {
     AdjustWindowRectExForDpi(&rc, style, FALSE, exStyle, dpi);
     int w = rc.right - rc.left;
     int h = rc.bottom - rc.top;
+    int side = (w > h) ? w : h;
+    w = side;
+    h = side;
     int sx = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
     int sy = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
     const wchar_t* title = state.elevated ? L"xMenuForge - Attributes (Administrator)" : L"xMenuForge - Attributes";
