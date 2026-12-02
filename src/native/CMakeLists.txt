@@ -35,6 +35,7 @@ add_executable(xMenuForgeHost WIN32
   host/Dialogs.cpp
   host/Registration.cpp
   host/host.manifest
+  host/host.rc
 )
 target_link_libraries(xMenuForgeHost PRIVATE xMenuForgeCommon ole32 user32 gdi32 comctl32 advapi32 bcrypt rstrtmgr)
 set_target_properties(xMenuForgeHost PROPERTIES OUTPUT_NAME "xMenuForge.Host")

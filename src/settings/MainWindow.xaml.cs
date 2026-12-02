@@ -23,6 +23,23 @@ public partial class MainWindow : Window
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr LoadImageW(IntPtr hInst, string name, uint type, int cx, int cy, uint fuLoad);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int nIndex);
+
+    private const uint WM_SETICON = 0x0080;
+    private const uint IMAGE_ICON = 1;
+    private const uint LR_LOADFROMFILE = 0x0010;
+    private const int SM_CXICON = 11;
+    private const int SM_CYICON = 12;
+    private const int SM_CXSMICON = 49;
+    private const int SM_CYSMICON = 50;
+
     public MainWindow()
     {
         InitializeComponent();
@@ -62,6 +79,15 @@ public partial class MainWindow : Window
         DwmSetWindowAttribute(hwnd, 20, ref useDark, sizeof(int)); // DWMWA_USE_IMMERSIVE_DARK_MODE
         int cornerPref = 2; // DWMWCP_ROUND
         DwmSetWindowAttribute(hwnd, 33, ref cornerPref, sizeof(int));
+
+        var icoPath = Path.Combine(AppContext.BaseDirectory, "xMenuForge.ico");
+        if (File.Exists(icoPath))
+        {
+            var hBig = LoadImageW(IntPtr.Zero, icoPath, IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_LOADFROMFILE);
+            var hSmall = LoadImageW(IntPtr.Zero, icoPath, IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE);
+            if (hBig != IntPtr.Zero) SendMessage(hwnd, WM_SETICON, (IntPtr)1, hBig);
+            if (hSmall != IntPtr.Zero) SendMessage(hwnd, WM_SETICON, IntPtr.Zero, hSmall);
+        }
     }
 
     private void SaveConfigWithFeedback(string status = "All changes saved")
@@ -311,7 +337,7 @@ public partial class MainWindow : Window
             {
                 if (!visited.Add(k.Id)) continue;
                 result.Add(new DesignerRow { Item = k, Depth = depth });
-                if (k.Kind == "category")
+                if (k.Kind is "category" or "command")
                 {
                     Walk(k.Id, depth + 1);
                 }
@@ -580,19 +606,23 @@ public partial class MainWindow : Window
     {
         var selected = GetSelectedDesignerItems();
         if (selected.Count == 0) return;
-        var categories = _config.Items.Where(i => i.Kind == "category" && !selected.Contains(i)).ToList();
-        if (categories.Count == 0)
+        var parents = _config.Items.Where(i =>
+            (i.Kind == "category" || (i.Kind == "command" && string.IsNullOrEmpty(i.ParentId))) &&
+            !selected.Contains(i)).ToList();
+        if (parents.Count == 0)
         {
-            DarkDialog.ShowInfo(this, "No Categories", "Create a category first using '+ Add Category'.");
+            DarkDialog.ShowInfo(this, "No Parent Available", "Create a category or root command first.");
             return;
         }
         int firstIdx = _config.Items.IndexOf(selected[0]);
-        var targetCat = _config.Items.Take(firstIdx).LastOrDefault(i => i.Kind == "category" && !selected.Contains(i)) ?? categories[0];
+        var targetParent = _config.Items.Take(firstIdx).LastOrDefault(i =>
+            (i.Kind == "category" || (i.Kind == "command" && string.IsNullOrEmpty(i.ParentId))) &&
+            !selected.Contains(i)) ?? parents[0];
         foreach (var sel in selected)
         {
-            if (sel.Id != targetCat.Id) sel.ParentId = targetCat.Id;
+            if (sel.Id != targetParent.Id) sel.ParentId = targetParent.Id;
         }
-        SaveConfigWithFeedback($"Nested {selected.Count} item(s) into '{targetCat.Title}'");
+        SaveConfigWithFeedback($"Nested {selected.Count} item(s) into '{targetParent.Title}'");
         RefreshDesignerList();
     }
 
@@ -796,9 +826,19 @@ public partial class MainWindow : Window
                     foreach (var k in kids) AddPreviewRow(k.Title, false, indent: 1);
                 }
             }
-            else if (Matches(item))
+            else if (Matches(item) || _config.Items.Any(k => k.ParentId == item.Id && k.Kind == "command" && Matches(k)))
             {
-                AddPreviewRow(item.Title, false);
+                var subKids = _config.Items.Where(k => k.ParentId == item.Id && k.Kind == "command" && Matches(k)).OrderBy(k => k.Order).ToList();
+                if (subKids.Count > 0 && !flatten)
+                {
+                    AddPreviewRow(item.Title, true);
+                    if (Matches(item)) AddPreviewRow(item.Title, false, indent: 1);
+                    foreach (var k in subKids) AddPreviewRow(k.Title, false, indent: 1);
+                }
+                else if (Matches(item))
+                {
+                    AddPreviewRow(item.Title, false);
+                }
             }
         }
     }
@@ -901,6 +941,10 @@ public partial class MainWindow : Window
         foreach (var cat in _config.Items.Where(i => i.Kind == "category"))
         {
             CustomCategoryCombo.Items.Add(new ComboBoxItem { Content = cat.Title, Tag = cat.Id });
+        }
+        foreach (var cmd in _config.Items.Where(i => i.Kind == "command" && string.IsNullOrEmpty(i.ParentId) && i.Id != prevId))
+        {
+            CustomCategoryCombo.Items.Add(new ComboBoxItem { Content = $"{cmd.Title} (Command Submenu)", Tag = cmd.Id });
         }
 
         foreach (var item in _config.Items.Where(i => !i.BuiltIn && i.Kind == "command").OrderBy(i => i.Order))

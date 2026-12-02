@@ -15,7 +15,7 @@ AppSupportURL={#AppURL}
 AppUpdatesURL={#AppURL}
 AppContact={#AppContact}
 DefaultDirName={autopf}\{#AppName}
-DefaultGroupName={#AppName}
+DisableProgramGroupPage=yes
 UninstallDisplayIcon={app}\xMenuForge.ico
 OutputDir=dist
 OutputBaseFilename=xMenuForge_Setup
@@ -35,8 +35,9 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Source: "dist\xMenuForge\xMenuForge.Shell.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "dist\xMenuForge\*"; DestDir: "{app}"; Excludes: "unins*.*,*.pdb,*.old,xMenuForge.Shell.dll"; Flags: ignoreversion recursesubdirs createallsubdirs
 
-[Icons]
-Name: "{group}\xMenuForge Settings"; Filename: "{app}\xMenuForge.Settings.exe"; IconFilename: "{app}\xMenuForge.ico"
+[InstallDelete]
+Type: files; Name: "{commonprograms}\{#AppName}\xMenuForge Settings.lnk"
+Type: dirifempty; Name: "{commonprograms}\{#AppName}"
 
 [Run]
 Filename: "{app}\xMenuForge.Host.exe"; Parameters: "--register"; StatusMsg: "Registering Windows 11 Explorer Integration..."; Flags: runhidden waituntilterminated

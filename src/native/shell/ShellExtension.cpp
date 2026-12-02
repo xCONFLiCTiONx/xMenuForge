@@ -139,6 +139,15 @@ std::wstring ResolveIconPathCached(const std::wstring& spec, const xmf::Appearan
     return resolved;
 }
 
+bool HasEnabledChildren(const xmf::AppConfig& cfg, const std::wstring& parentId) {
+    for (const auto& it : cfg.items) {
+        if (it.enabled && it.parentId == parentId && it.kind != xmf::ItemKind::Separator) {
+            return true;
+        }
+    }
+    return false;
+}
+
 xmf::SelectionContext ExtractContext(IShellItemArray* items, IUnknown* site) {
     xmf::SelectionContext ctx;
     if (items) {
@@ -605,6 +614,9 @@ public:
         if (boundItem_->kind == xmf::ItemKind::Category) {
             bool vis = xmf::MatchesContext(*boundItem_, ctx) && xmf::HasAnyVisibleCommand(*config_, boundItem_->id, ctx);
             *state = vis ? ECS_ENABLED : ECS_HIDDEN;
+        } else if (HasEnabledChildren(*config_, boundItem_->id)) {
+            bool vis = xmf::MatchesContext(*boundItem_, ctx) || xmf::HasAnyVisibleCommand(*config_, boundItem_->id, ctx);
+            *state = vis ? ECS_ENABLED : ECS_HIDDEN;
         } else {
             *state = xmf::MatchesContext(*boundItem_, ctx) ? ECS_ENABLED : ECS_HIDDEN;
         }
@@ -635,6 +647,10 @@ public:
         if (boundItem_ && (boundItem_->kind == xmf::ItemKind::Category ||
                            (boundItem_->builtIn && boundItem_->builtInAction == L"edit_with"))) {
             *flags = ECF_HASSUBCOMMANDS;
+            return S_OK;
+        }
+        if (boundItem_ && boundItem_->kind == xmf::ItemKind::Command && HasEnabledChildren(*config_, boundItem_->id)) {
+            *flags = static_cast<EXPCMDFLAGS>(ECF_HASSUBCOMMANDS | ECF_HASSPLITBUTTON);
             return S_OK;
         }
         *flags = ECF_DEFAULT;
@@ -796,6 +812,12 @@ public:
                 }
             }
         } else if (boundItem_ && boundItem_->kind == xmf::ItemKind::Category) {
+            flattenChildren(boundItem_->id, L"", flattenChildren);
+        } else if (boundItem_ && boundItem_->kind == xmf::ItemKind::Command && HasEnabledChildren(*config_, boundItem_->id)) {
+            // Include the parent command itself first so it remains directly accessible
+            // even on Windows 11 builds where MenuFlyout ignores ECF_HASSPLITBUTTON.
+            pushLeaf(*boundItem_, L"");
+            pendingSeparator = true;
             flattenChildren(boundItem_->id, L"", flattenChildren);
         } else {
             return E_NOTIMPL;
@@ -1134,6 +1156,82 @@ private:
                 }
                 InsertMenuItemW(targetMenu, pos++, TRUE, &mii);
                 ++added;
+            } else if (HasEnabledChildren(*config_, item->id)) {
+                HMENU cmdSub = CreatePopupMenu();
+                UINT subPos = 0;
+                // Parent command itself at top of submenu
+                if (xmf::MatchesContext(*item, ctx_) && idCmdFirst + nextOffset < idCmdLast) {
+                    std::wstring selfTitle = item->title;
+                    MENUITEMINFOW selfMii{};
+                    selfMii.cbSize = sizeof(selfMii);
+                    selfMii.fMask = MIIM_STRING | MIIM_ID;
+                    selfMii.wID = idCmdFirst + nextOffset++;
+                    selfMii.dwTypeData = selfTitle.data();
+                    actions_.push_back({false, item->id});
+                    if (config_->appearance.showIcons) {
+                        std::wstring iconPath = ResolveIconPathCached(item->icon, config_->appearance);
+                        if (HBITMAP bmp = LoadMenuIconBitmap(iconPath)) {
+                            selfMii.fMask |= MIIM_BITMAP;
+                            selfMii.hbmpItem = bmp;
+                            bitmaps_.push_back(bmp);
+                        }
+                    }
+                    InsertMenuItemW(cmdSub, subPos++, TRUE, &selfMii);
+                }
+                UINT childStart = subPos;
+                if (subPos > 0) {
+                    MENUITEMINFOW sepMii{};
+                    sepMii.cbSize = sizeof(sepMii);
+                    sepMii.fMask = MIIM_FTYPE;
+                    sepMii.fType = MFT_SEPARATOR;
+                    InsertMenuItemW(cmdSub, subPos++, TRUE, &sepMii);
+                }
+                UINT childAdded = PopulateMenu(cmdSub, subPos, item->id, idCmdFirst, idCmdLast, nextOffset);
+                if (childAdded == 0) {
+                    DestroyMenu(cmdSub);
+                    // Fall back to regular clickable leaf if no child items match this context
+                    if (xmf::MatchesContext(*item, ctx_) && idCmdFirst + nextOffset < idCmdLast) {
+                        std::wstring title = item->title;
+                        MENUITEMINFOW mii{};
+                        mii.cbSize = sizeof(mii);
+                        mii.fMask = MIIM_STRING | MIIM_ID;
+                        mii.wID = idCmdFirst + nextOffset++;
+                        mii.dwTypeData = title.data();
+                        actions_.push_back({false, item->id});
+                        if (config_->appearance.showIcons) {
+                            std::wstring iconPath = ResolveIconPathCached(item->icon, config_->appearance);
+                            if (HBITMAP bmp = LoadMenuIconBitmap(iconPath)) {
+                                mii.fMask |= MIIM_BITMAP;
+                                mii.hbmpItem = bmp;
+                                bitmaps_.push_back(bmp);
+                            }
+                        }
+                        InsertMenuItemW(targetMenu, pos++, TRUE, &mii);
+                        ++added;
+                    }
+                } else {
+                    if (childStart == 0) {
+                        // no separator needed
+                    }
+                    std::wstring title = item->title;
+                    MENUITEMINFOW mii{};
+                    mii.cbSize = sizeof(mii);
+                    mii.fMask = MIIM_SUBMENU | MIIM_STRING | MIIM_ID;
+                    mii.wID = idCmdFirst + nextOffset++;
+                    mii.hSubMenu = cmdSub;
+                    mii.dwTypeData = title.data();
+                    actions_.push_back({});
+                    if (config_->appearance.showIcons) {
+                        std::wstring iconPath = ResolveIconPathCached(item->icon, config_->appearance);
+                        if (HBITMAP bmp = LoadMenuIconBitmap(iconPath)) {
+                            mii.fMask |= MIIM_BITMAP;
+                            mii.hbmpItem = bmp;
+                            bitmaps_.push_back(bmp);
+                        }
+                    }
+                    InsertMenuItemW(targetMenu, pos++, TRUE, &mii);
+                    ++added;
+                }
             } else {
                 std::wstring title = item->title;
                 MENUITEMINFOW mii{};

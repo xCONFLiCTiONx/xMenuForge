@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <filesystem>
+#include <fstream>
 #include <thread>
 #include <utility>
 
@@ -49,6 +50,16 @@ static int ScaleDpi(HWND hwnd, int px) {
     UINT dpi = GetDpiForWindow(hwnd);
     if (dpi == 0) dpi = 96;
     return MulDiv(px, dpi, 96);
+}
+
+static void ApplyAppWindowIcon(HWND hwnd) {
+    HINSTANCE hInst = GetModuleHandleW(nullptr);
+    HICON hBig = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(101), IMAGE_ICON,
+                                               GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR));
+    HICON hSm = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(101), IMAGE_ICON,
+                                              GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
+    if (hBig) SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(hBig));
+    if (hSm) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(hSm));
 }
 
 static HWND CreateHiddenPopupHost() {
@@ -282,9 +293,12 @@ constexpr int IDC_CHK_SHOW_HIDDEN = 204;
 constexpr int IDC_CHK_SHOW_SYS = 205;
 constexpr int IDC_BTN_APPLY = 206;
 constexpr int IDC_BTN_CLOSE = 207;
+constexpr int IDC_BTN_ELEVATE = 208;
 
 struct AttrDialogState {
     std::vector<std::wstring> paths;
+    bool elevated = false;
+    bool statusError = false;
     HFONT font = nullptr;
     HFONT boldFont = nullptr;
     HWND chkHidden = nullptr;
@@ -294,6 +308,7 @@ struct AttrDialogState {
     HWND chkShowSys = nullptr;
     HWND dtCreateDate = nullptr, dtCreateTime = nullptr;
     HWND dtWriteDate = nullptr, dtWriteTime = nullptr;
+    HWND statusLabel = nullptr;
 };
 
 static bool ReadExplorerAdvancedBool(const wchar_t* name, DWORD trueVal) {
@@ -435,10 +450,22 @@ static LRESULT CALLBACK AttrWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             for (HWND h : {st->dtCreateDate, st->dtCreateTime, st->dtWriteDate, st->dtWriteTime}) EnableWindow(h, FALSE);
         }
 
+        st->statusLabel = mkLabel(L"", 18, 308, 380, 20);
+
+        if (!st->elevated) {
+            HWND btnElevate = CreateWindowW(L"BUTTON", L"Restart as Admin", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                                            s(18), s(336), s(156), s(30), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_ELEVATE)), cs->hInstance, nullptr);
+            SendMessageW(btnElevate, WM_SETFONT, reinterpret_cast<WPARAM>(st->font), TRUE);
+            SendMessageW(btnElevate, BCM_SETSHIELD, 0, TRUE);
+            theme::ApplyDarkControlTheme(btnElevate);
+        } else {
+            mkLabel(L"Running as Administrator", 18, 342, 180, 20);
+        }
+
         HWND btnApply = CreateWindowW(L"BUTTON", L"Apply", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
-                                      s(200), s(316), s(90), s(30), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_APPLY)), cs->hInstance, nullptr);
+                                      s(210), s(336), s(88), s(30), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_APPLY)), cs->hInstance, nullptr);
         HWND btnClose = CreateWindowW(L"BUTTON", L"Close", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-                                      s(298), s(316), s(90), s(30), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_CLOSE)), cs->hInstance, nullptr);
+                                      s(306), s(336), s(88), s(30), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_CLOSE)), cs->hInstance, nullptr);
         SendMessageW(btnApply, WM_SETFONT, reinterpret_cast<WPARAM>(st->font), TRUE);
         SendMessageW(btnClose, WM_SETFONT, reinterpret_cast<WPARAM>(st->font), TRUE);
         theme::ApplyDarkControlTheme(btnApply);
@@ -448,7 +475,11 @@ static LRESULT CALLBACK AttrWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLORBTN: {
         HDC hdc = reinterpret_cast<HDC>(wParam);
-        SetTextColor(hdc, RGB(236, 236, 242));
+        if (st && st->statusError && reinterpret_cast<HWND>(lParam) == st->statusLabel) {
+            SetTextColor(hdc, RGB(250, 173, 63));
+        } else {
+            SetTextColor(hdc, RGB(236, 236, 242));
+        }
         SetBkColor(hdc, RGB(24, 24, 28));
         return reinterpret_cast<LRESULT>(theme::DarkBgBrush());
     }
@@ -463,6 +494,39 @@ static LRESULT CALLBACK AttrWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         int id = LOWORD(wParam);
         if (id == IDC_BTN_CLOSE) {
             DestroyWindow(hwnd);
+            return 0;
+        }
+        if (id == IDC_BTN_ELEVATE && st) {
+            WCHAR exe[MAX_PATH] = {};
+            if (GetModuleFileNameW(nullptr, exe, MAX_PATH) == 0) return 0;
+
+            std::wstring params = L"--attributes-elevated";
+            if (!st->paths.empty()) {
+                WCHAR tempDir[MAX_PATH] = {};
+                if (GetTempPathW(MAX_PATH, tempDir) > 0) {
+                    std::wstring tmpFile = std::wstring(tempDir) + L"xmf_attr_elev_" +
+                                           std::to_wstring(GetCurrentProcessId()) + L"_" +
+                                           std::to_wstring(GetTickCount64()) + L".txt";
+                    std::ofstream ofs(tmpFile, std::ios::binary | std::ios::trunc);
+                    if (ofs.is_open()) {
+                        for (const auto& p : st->paths) {
+                            ofs << xmf::WideToUtf8(p) << "\n";
+                        }
+                        ofs.close();
+                        params += L" --targets-file \"" + tmpFile + L"\"";
+                    }
+                }
+            }
+
+            AllowSetForegroundWindow(ASFW_ANY);
+            HINSTANCE res = ShellExecuteW(hwnd, L"runas", exe, params.c_str(), nullptr, SW_SHOWNORMAL);
+            if (reinterpret_cast<INT_PTR>(res) > 32) {
+                DestroyWindow(hwnd);
+            } else if (st->statusLabel) {
+                st->statusError = true;
+                SetWindowTextW(st->statusLabel, L"Administrator elevation was cancelled.");
+                InvalidateRect(st->statusLabel, nullptr, TRUE);
+            }
             return 0;
         }
         if ((id == IDC_CHK_SHOW_HIDDEN || id == IDC_CHK_SHOW_SYS) && HIWORD(wParam) == BN_CLICKED && st) {
@@ -488,6 +552,7 @@ static LRESULT CALLBACK AttrWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             bool hasC = !st->paths.empty() && getFt(st->dtCreateDate, st->dtCreateTime, ftC);
             bool hasW = !st->paths.empty() && getFt(st->dtWriteDate, st->dtWriteTime, ftW);
 
+            bool accessDenied = false;
             for (const auto& p : st->paths) {
                 DWORD attrs = GetFileAttributesW(p.c_str());
                 if (attrs != INVALID_FILE_ATTRIBUTES) {
@@ -497,7 +562,9 @@ static LRESULT CALLBACK AttrWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                     else if (sState == BST_UNCHECKED) attrs &= ~FILE_ATTRIBUTE_SYSTEM;
                     if (rState == BST_CHECKED) attrs |= FILE_ATTRIBUTE_READONLY;
                     else if (rState == BST_UNCHECKED) attrs &= ~FILE_ATTRIBUTE_READONLY;
-                    SetFileAttributesW(p.c_str(), attrs);
+                    if (!SetFileAttributesW(p.c_str(), attrs) && GetLastError() == ERROR_ACCESS_DENIED) {
+                        accessDenied = true;
+                    }
                     SHChangeNotify(SHCNE_ATTRIBUTES, SHCNF_PATHW, p.c_str(), nullptr);
                 }
                 if (hasC || hasW) {
@@ -506,6 +573,8 @@ static LRESULT CALLBACK AttrWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                     if (hFile != INVALID_HANDLE_VALUE) {
                         SetFileTime(hFile, hasC ? &ftC : nullptr, nullptr, hasW ? &ftW : nullptr);
                         CloseHandle(hFile);
+                    } else if (GetLastError() == ERROR_ACCESS_DENIED) {
+                        accessDenied = true;
                     }
                 }
             }
@@ -513,6 +582,14 @@ static LRESULT CALLBACK AttrWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             bool showHidden = SendMessageW(st->chkShowHidden, BM_GETCHECK, 0, 0) == BST_CHECKED;
             bool showSys = SendMessageW(st->chkShowSys, BM_GETCHECK, 0, 0) == BST_CHECKED;
             ApplyExplorerVisibility(showHidden, showSys);
+
+            if (accessDenied && !st->elevated && st->statusLabel) {
+                st->statusError = true;
+                SetWindowTextW(st->statusLabel, L"Access denied — click 'Restart as Admin' to apply.");
+                InvalidateRect(st->statusLabel, nullptr, TRUE);
+                return 0;
+            }
+
             DestroyWindow(hwnd);
             return 0;
         }
@@ -539,6 +616,8 @@ void ShowAttributesDialog(const std::vector<std::wstring>& paths) {
     WNDCLASSW wc{};
     wc.lpfnWndProc = AttrWndProc;
     wc.hInstance = GetModuleHandleW(nullptr);
+    wc.hIcon = static_cast<HICON>(LoadImageW(wc.hInstance, MAKEINTRESOURCEW(101), IMAGE_ICON,
+                                             GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR));
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = theme::DarkBgBrush();
     wc.lpszClassName = kClass;
@@ -546,10 +625,11 @@ void ShowAttributesDialog(const std::vector<std::wstring>& paths) {
 
     AttrDialogState state;
     state.paths = paths;
+    state.elevated = IsProcessElevated();
 
     UINT dpi = GetDpiForSystem();
     if (dpi == 0) dpi = 96;
-    RECT rc{0, 0, MulDiv(416, dpi, 96), MulDiv(366, dpi, 96)};
+    RECT rc{0, 0, MulDiv(416, dpi, 96), MulDiv(386, dpi, 96)};
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
     DWORD exStyle = WS_EX_DLGMODALFRAME;
     AdjustWindowRectExForDpi(&rc, style, FALSE, exStyle, dpi);
@@ -557,11 +637,13 @@ void ShowAttributesDialog(const std::vector<std::wstring>& paths) {
     int h = rc.bottom - rc.top;
     int sx = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
     int sy = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
+    const wchar_t* title = state.elevated ? L"xMenuForge - Attributes (Administrator)" : L"xMenuForge - Attributes";
     HWND hwnd = CreateWindowExW(
-        exStyle, kClass, L"xMenuForge - Attributes",
+        exStyle, kClass, title,
         style,
         sx, sy, w, h, nullptr, nullptr, wc.hInstance, &state);
     if (!hwnd) return;
+    ApplyAppWindowIcon(hwnd);
     ShowWindow(hwnd, SW_SHOW);
     UpdateWindow(hwnd);
 
@@ -758,6 +840,8 @@ void ShowTakeOwnershipDialog(const std::vector<std::wstring>& paths, bool alread
     WNDCLASSW wc{};
     wc.lpfnWndProc = TakeOwnWndProc;
     wc.hInstance = GetModuleHandleW(nullptr);
+    wc.hIcon = static_cast<HICON>(LoadImageW(wc.hInstance, MAKEINTRESOURCEW(101), IMAGE_ICON,
+                                             GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR));
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = theme::DarkBgBrush();
     wc.lpszClassName = kClass;
@@ -780,6 +864,7 @@ void ShowTakeOwnershipDialog(const std::vector<std::wstring>& paths, bool alread
         style,
         sx, sy, w, h, nullptr, nullptr, wc.hInstance, &st);
     if (!hwnd) return;
+    ApplyAppWindowIcon(hwnd);
     ShowWindow(hwnd, SW_SHOW);
     UpdateWindow(hwnd);
 

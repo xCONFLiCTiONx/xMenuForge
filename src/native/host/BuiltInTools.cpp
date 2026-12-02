@@ -114,6 +114,8 @@ static void ShowDarkTextDialog(const std::wstring& title, const std::wstring& bo
         return DefWindowProcW(hwnd, msg, wp, lp);
     };
     wc.hInstance = GetModuleHandleW(nullptr);
+    wc.hIcon = static_cast<HICON>(LoadImageW(wc.hInstance, MAKEINTRESOURCEW(101), IMAGE_ICON,
+                                             GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR));
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = theme::DarkBgBrush();
     wc.lpszClassName = kCls;
@@ -126,6 +128,12 @@ static void ShowDarkTextDialog(const std::wstring& title, const std::wstring& bo
                                 WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
                                 x, y, w, h, nullptr, nullptr, wc.hInstance, &st);
     if (!hwnd) return;
+    HICON hBig = static_cast<HICON>(LoadImageW(wc.hInstance, MAKEINTRESOURCEW(101), IMAGE_ICON,
+                                               GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR));
+    HICON hSm = static_cast<HICON>(LoadImageW(wc.hInstance, MAKEINTRESOURCEW(101), IMAGE_ICON,
+                                              GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
+    if (hBig) SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(hBig));
+    if (hSm) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(hSm));
     ShowWindow(hwnd, SW_SHOW);
     UpdateWindow(hwnd);
     MSG msg{};

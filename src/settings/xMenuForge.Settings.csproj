@@ -17,5 +17,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="..\..\assets\Icons\Dark\ICON.png" Link="Assets\AppIcon.png" />
+    <Resource Include="..\..\assets\xMenuForge.ico" Link="Assets\xMenuForge.ico" />
   </ItemGroup>
 </Project>

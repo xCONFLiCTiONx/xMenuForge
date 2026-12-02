@@ -132,6 +132,21 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         return 0;
     }
 
+    if (mode == L"--attributes-elevated") {
+        std::vector<std::wstring> paths;
+        for (size_t i = 1; i < args.size(); ++i) {
+            if (args[i] == L"--targets-file" && i + 1 < args.size()) {
+                auto fromFile = ReadTargetsFile(args[++i]);
+                paths.insert(paths.end(), fromFile.begin(), fromFile.end());
+            } else {
+                paths.push_back(args[i]);
+            }
+        }
+        xmf::host::ShowAttributesDialog(paths);
+        CoUninitialize();
+        return 0;
+    }
+
     if ((mode == L"--invoke" || mode == L"--flyout" || mode == L"--open-editor") && args.size() >= 2) {
         std::wstring targetId = args[1];
         xmf::SelectionContext ctx;
