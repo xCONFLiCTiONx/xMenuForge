@@ -5,6 +5,7 @@
 #include <accctrl.h>
 #include <aclapi.h>
 #include <commctrl.h>
+#include <dwmapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
@@ -383,12 +384,12 @@ static LRESULT CALLBACK AttrWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                                   ? L"Folder Visibility Settings"
                                   : (st->paths.size() == 1 ? fs::path(st->paths[0]).filename().wstring()
                                                            : std::to_wstring(st->paths.size()) + L" items selected");
-        mkLabel(header.c_str(), 18, 14, 380, 22, true);
+        mkLabel(header.c_str(), 18, 14, 484, 22, true);
 
         mkLabel(L"File && Folder Attributes", 18, 44, 300, 18, true);
-        st->chkHidden = mkCheck(L"Hidden", IDC_CHK_HIDDEN, 24, 68, 130, 22, st->paths.size() > 1);
-        st->chkSystem = mkCheck(L"System (Super-Hidden)", IDC_CHK_SYSTEM, 164, 68, 220, 22, st->paths.size() > 1);
-        st->chkReadOnly = mkCheck(L"Read-Only", IDC_CHK_READONLY, 24, 96, 130, 22, st->paths.size() > 1);
+        st->chkHidden = mkCheck(L"Hidden", IDC_CHK_HIDDEN, 24, 68, 140, 22, st->paths.size() > 1);
+        st->chkSystem = mkCheck(L"System (Super-Hidden)", IDC_CHK_SYSTEM, 196, 68, 260, 22, st->paths.size() > 1);
+        st->chkReadOnly = mkCheck(L"Read-Only", IDC_CHK_READONLY, 24, 96, 140, 22, st->paths.size() > 1);
 
         if (!st->paths.empty()) {
             bool allH = true, someH = false, allS = true, someS = false, allR = true, someR = false;
@@ -409,19 +410,19 @@ static LRESULT CALLBACK AttrWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             EnableWindow(st->chkReadOnly, FALSE);
         }
 
-        mkLabel(L"Explorer Visibility", 18, 130, 240, 18, true);
-        st->chkShowHidden = mkCheck(L"Show hidden files and folders", IDC_CHK_SHOW_HIDDEN, 24, 154, 260, 22);
-        st->chkShowSys = mkCheck(L"Show protected operating system files", IDC_CHK_SHOW_SYS, 24, 180, 280, 22);
+        mkLabel(L"Explorer Visibility", 18, 130, 260, 18, true);
+        st->chkShowHidden = mkCheck(L"Show hidden files and folders", IDC_CHK_SHOW_HIDDEN, 24, 154, 340, 22);
+        st->chkShowSys = mkCheck(L"Show protected operating system files", IDC_CHK_SHOW_SYS, 24, 180, 380, 22);
         SendMessageW(st->chkShowHidden, BM_SETCHECK, ReadExplorerAdvancedBool(L"Hidden", 1) ? BST_CHECKED : BST_UNCHECKED, 0);
         SendMessageW(st->chkShowSys, BM_SETCHECK, ReadExplorerAdvancedBool(L"ShowSuperHidden", 1) ? BST_CHECKED : BST_UNCHECKED, 0);
 
-        mkLabel(L"Timestamps (First Item)", 18, 216, 240, 18, true);
-        mkLabel(L"Created:", 24, 244, 70, 20);
-        st->dtCreateDate = CreateWindowW(DATETIMEPICK_CLASSW, L"", WS_CHILD | WS_VISIBLE | DTS_SHORTDATEFORMAT, s(100), s(240), s(130), s(24), hwnd, nullptr, cs->hInstance, nullptr);
-        st->dtCreateTime = CreateWindowW(DATETIMEPICK_CLASSW, L"", WS_CHILD | WS_VISIBLE | DTS_TIMEFORMAT, s(238), s(240), s(120), s(24), hwnd, nullptr, cs->hInstance, nullptr);
-        mkLabel(L"Modified:", 24, 276, 70, 20);
-        st->dtWriteDate = CreateWindowW(DATETIMEPICK_CLASSW, L"", WS_CHILD | WS_VISIBLE | DTS_SHORTDATEFORMAT, s(100), s(272), s(130), s(24), hwnd, nullptr, cs->hInstance, nullptr);
-        st->dtWriteTime = CreateWindowW(DATETIMEPICK_CLASSW, L"", WS_CHILD | WS_VISIBLE | DTS_TIMEFORMAT, s(238), s(272), s(120), s(24), hwnd, nullptr, cs->hInstance, nullptr);
+        mkLabel(L"Timestamps (First Item)", 18, 216, 260, 18, true);
+        mkLabel(L"Created:", 24, 244, 72, 20);
+        st->dtCreateDate = CreateWindowW(DATETIMEPICK_CLASSW, L"", WS_CHILD | WS_VISIBLE | DTS_SHORTDATEFORMAT, s(104), s(240), s(180), s(24), hwnd, nullptr, cs->hInstance, nullptr);
+        st->dtCreateTime = CreateWindowW(DATETIMEPICK_CLASSW, L"", WS_CHILD | WS_VISIBLE | DTS_TIMEFORMAT, s(296), s(240), s(180), s(24), hwnd, nullptr, cs->hInstance, nullptr);
+        mkLabel(L"Modified:", 24, 276, 72, 20);
+        st->dtWriteDate = CreateWindowW(DATETIMEPICK_CLASSW, L"", WS_CHILD | WS_VISIBLE | DTS_SHORTDATEFORMAT, s(104), s(272), s(180), s(24), hwnd, nullptr, cs->hInstance, nullptr);
+        st->dtWriteTime = CreateWindowW(DATETIMEPICK_CLASSW, L"", WS_CHILD | WS_VISIBLE | DTS_TIMEFORMAT, s(296), s(272), s(180), s(24), hwnd, nullptr, cs->hInstance, nullptr);
 
         for (HWND h : {st->dtCreateDate, st->dtCreateTime, st->dtWriteDate, st->dtWriteTime}) {
             SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(st->font), TRUE);
@@ -450,22 +451,22 @@ static LRESULT CALLBACK AttrWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             for (HWND h : {st->dtCreateDate, st->dtCreateTime, st->dtWriteDate, st->dtWriteTime}) EnableWindow(h, FALSE);
         }
 
-        st->statusLabel = mkLabel(L"", 18, 308, 380, 20);
+        st->statusLabel = mkLabel(L"", 18, 308, 484, 20);
 
         if (!st->elevated) {
             HWND btnElevate = CreateWindowW(L"BUTTON", L"Restart as Admin", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-                                            s(18), s(336), s(156), s(30), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_ELEVATE)), cs->hInstance, nullptr);
+                                            s(18), s(336), s(164), s(30), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_ELEVATE)), cs->hInstance, nullptr);
             SendMessageW(btnElevate, WM_SETFONT, reinterpret_cast<WPARAM>(st->font), TRUE);
             SendMessageW(btnElevate, BCM_SETSHIELD, 0, TRUE);
             theme::ApplyDarkControlTheme(btnElevate);
         } else {
-            mkLabel(L"Running as Administrator", 18, 342, 180, 20);
+            mkLabel(L"Running as Administrator", 18, 342, 220, 20);
         }
 
         HWND btnApply = CreateWindowW(L"BUTTON", L"Apply", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
-                                      s(210), s(336), s(88), s(30), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_APPLY)), cs->hInstance, nullptr);
+                                      s(314), s(336), s(88), s(30), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_APPLY)), cs->hInstance, nullptr);
         HWND btnClose = CreateWindowW(L"BUTTON", L"Close", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-                                      s(306), s(336), s(88), s(30), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_CLOSE)), cs->hInstance, nullptr);
+                                      s(412), s(336), s(88), s(30), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_CLOSE)), cs->hInstance, nullptr);
         SendMessageW(btnApply, WM_SETFONT, reinterpret_cast<WPARAM>(st->font), TRUE);
         SendMessageW(btnClose, WM_SETFONT, reinterpret_cast<WPARAM>(st->font), TRUE);
         theme::ApplyDarkControlTheme(btnApply);
@@ -629,15 +630,12 @@ void ShowAttributesDialog(const std::vector<std::wstring>& paths) {
 
     UINT dpi = GetDpiForSystem();
     if (dpi == 0) dpi = 96;
-    RECT rc{0, 0, MulDiv(416, dpi, 96), MulDiv(386, dpi, 96)};
+    RECT rc{0, 0, MulDiv(520, dpi, 96), MulDiv(386, dpi, 96)};
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
     DWORD exStyle = WS_EX_DLGMODALFRAME;
     AdjustWindowRectExForDpi(&rc, style, FALSE, exStyle, dpi);
     int w = rc.right - rc.left;
     int h = rc.bottom - rc.top;
-    int side = (w > h) ? w : h;
-    w = side;
-    h = side;
     int sx = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
     int sy = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
     const wchar_t* title = state.elevated ? L"xMenuForge - Attributes (Administrator)" : L"xMenuForge - Attributes";
