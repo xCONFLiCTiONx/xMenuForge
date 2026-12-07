@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "../common/Config.h"
+#include "BuiltInTools.h"
 #include "CommandRunner.h"
 #include "Dialogs.h"
 #include "Registration.h"
@@ -145,6 +146,24 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         xmf::host::ShowAttributesDialog(paths);
         CoUninitialize();
         return 0;
+    }
+
+    if (mode == L"--builtin-elevated" && args.size() >= 2) {
+        std::wstring action = args[1];
+        xmf::SelectionContext ctx;
+        std::wstring targetDir;
+        for (size_t i = 2; i < args.size(); ++i) {
+            if (args[i] == L"--dir" && i + 1 < args.size()) {
+                targetDir = args[++i];
+            } else if (args[i] == L"--target" && i + 1 < args.size()) {
+                ctx.paths.push_back(args[++i]);
+            }
+        }
+        xmf::AppConfig cfg = xmf::LoadConfig();
+        int rc = 1;
+        xmf::tools::TryRunExtendedBuiltIn(cfg, action, ctx, targetDir, rc);
+        CoUninitialize();
+        return rc;
     }
 
     if ((mode == L"--invoke" || mode == L"--flyout" || mode == L"--open-editor") && args.size() >= 2) {

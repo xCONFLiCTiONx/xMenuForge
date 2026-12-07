@@ -40,9 +40,11 @@ if ([string]::IsNullOrWhiteSpace($OutputDir)) {
 $folderName    = "xMenuForge"
 $appName       = "xMenuForge"
 $installerBase = "xMenuForge-Setup"
-$exeName       = "xMenuForge.Settings.exe"
-$hostExeName   = "xMenuForge.Host.exe"
-$shellDllName  = "xMenuForge.Shell.dll"
+$exeName         = "xMenuForge.Settings.exe"
+$hostExeName     = "xMenuForge.Host.exe"
+$shellDllName    = "xMenuForge.Shell.dll"
+$dirIconExeName  = "DirectoryIconTool.exe"
+$unlockExeName   = "UnlockFiles.exe"
 $version       = "1.0.0.0"
 $appId         = "7A4E9C10-5B2D-4F81-A310-9C6E2B410001"
 $description   = "Windows 11 Context Menu & Shell Extension Manager"
@@ -65,7 +67,9 @@ if (-not (Test-Path $IsccPath)) {
 $requiredFiles = @(
     (Join-Path $sourceDir $exeName),
     (Join-Path $sourceDir $hostExeName),
-    (Join-Path $sourceDir $shellDllName)
+    (Join-Path $sourceDir $shellDllName),
+    (Join-Path $sourceDir $dirIconExeName),
+    (Join-Path $sourceDir $unlockExeName)
 )
 $missingBinary = $requiredFiles | Where-Object { -not (Test-Path $_) }
 
@@ -188,6 +192,8 @@ $issLines = @(
     "[UninstallRun]",
     "Filename: `"taskkill.exe`"; Parameters: `"/F /IM {#AppExeName}`"; Flags: runhidden; RunOnceId: `"Kill_{#AppFolderName}Settings`"",
     "Filename: `"taskkill.exe`"; Parameters: `"/F /IM {#AppHostExeName}`"; Flags: runhidden; RunOnceId: `"Kill_{#AppFolderName}Host`"",
+    "Filename: `"taskkill.exe`"; Parameters: `"/F /IM $dirIconExeName`"; Flags: runhidden; RunOnceId: `"Kill_{#AppFolderName}DirIcon`"",
+    "Filename: `"taskkill.exe`"; Parameters: `"/F /IM $unlockExeName`"; Flags: runhidden; RunOnceId: `"Kill_{#AppFolderName}Unlock`"",
     "Filename: `"{app}\{#AppHostExeName}`"; Parameters: `"--unregister`"; RunOnceId: `"UnregisterXMenuForge`"; StatusMsg: `"Unregistering Explorer Integration...`"; Flags: runhidden waituntilterminated",
     "",
     "[Code]",
@@ -234,6 +240,8 @@ $issLines = @(
     "  Result := '';",
     "  Exec('taskkill.exe', '/F /IM `"{#AppExeName}`"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);",
     "  Exec('taskkill.exe', '/F /IM `"{#AppHostExeName}`"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);",
+    "  Exec('taskkill.exe', '/F /IM `"$dirIconExeName`"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);",
+    "  Exec('taskkill.exe', '/F /IM `"$unlockExeName`"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);",
     "  Sleep(300);",
     "  AppDir := ExpandConstant('{app}');",
     "  if DirExists(AppDir) then",

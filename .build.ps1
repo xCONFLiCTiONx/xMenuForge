@@ -65,14 +65,23 @@ if ($LASTEXITCODE -ne 0) { throw "Native C++20 build failed." }
 $NativeOut = Join-Path $NativeBuild $Configuration
 $ShellDll = Join-Path $NativeOut "xMenuForge.Shell.dll"
 $HostExe = Join-Path $NativeOut "xMenuForge.Host.exe"
+$UnlockExe = Join-Path $NativeOut "UnlockFiles.exe"
 if (-not (Test-Path $ShellDll)) { throw "Missing build artifact: $ShellDll" }
 if (-not (Test-Path $HostExe)) { throw "Missing build artifact: $HostExe" }
+if (-not (Test-Path $UnlockExe)) { throw "Missing build artifact: $UnlockExe" }
 
-# 3. Build WPF Settings Application
-Write-Host "[2/4] Building WPF Settings application..." -ForegroundColor Yellow
+# 3. Build WPF Settings Application & Bundled DirectoryIconTool
+Write-Host "[2/4] Building WPF Settings application and bundled DirectoryIconTool..." -ForegroundColor Yellow
 $SettingsOut = Join-Path $RootDir "build\settings\$Configuration"
 & dotnet publish $SettingsProj -c $Configuration -r win-x64 --no-self-contained -o $SettingsOut
 if ($LASTEXITCODE -ne 0) { throw "WPF Settings publish failed." }
+
+$DirIconProj = Join-Path $RootDir "src\tools\DirectoryIconTool\DirectoryIconTool.csproj"
+$DirIconOut = Join-Path $RootDir "build\tools\DirectoryIconTool\$Configuration"
+& dotnet publish $DirIconProj -c $Configuration -r win-x64 --no-self-contained -o $DirIconOut
+if ($LASTEXITCODE -ne 0) { throw "DirectoryIconTool publish failed." }
+$DirIconExe = Join-Path $DirIconOut "DirectoryIconTool.exe"
+if (-not (Test-Path $DirIconExe)) { throw "Missing build artifact: $DirIconExe" }
 
 # 4. Stage Complete Release Package
 Write-Host "[3/4] Staging distribution package at $StageDir..." -ForegroundColor Yellow
@@ -92,7 +101,9 @@ function Copy-FileSafe([string]$Src, [string]$DestDir) {
 
 Copy-FileSafe $ShellDll $StageDir
 Copy-FileSafe $HostExe $StageDir
+Copy-FileSafe $UnlockExe $StageDir
 Copy-Item -Path (Join-Path $SettingsOut "*") -Destination $StageDir -Recurse -Force
+Copy-Item -Path (Join-Path $DirIconOut "*") -Destination $StageDir -Recurse -Force
 Copy-Item -Path (Join-Path $RootDir "AppxManifest.xml") -Destination $StageDir -Force
 Copy-Item -Path (Join-Path $RootDir "assets\xMenuForge.ico") -Destination $StageDir -Force
 New-Item -Path (Join-Path $StageDir "Assets") -ItemType Directory -Force | Out-Null
@@ -138,14 +149,16 @@ if ($BuildInstaller) {
 if ($Install) {
     Write-Host "[Install] Installing xMenuForge to $InstallDir..." -ForegroundColor Yellow
 
-    # Stop running Settings/Host so files can be updated cleanly
-    Get-Process -Name "xMenuForge.Settings", "xMenuForge.Host" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    # Stop running Settings/Host/Tools so files can be updated cleanly
+    Get-Process -Name "xMenuForge.Settings", "xMenuForge.Host", "DirectoryIconTool", "UnlockFiles" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 
     New-Item -Path $InstallDir -ItemType Directory -Force | Out-Null
     Get-ChildItem -Path $InstallDir -Filter "*.old" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
     Copy-FileSafe $ShellDll $InstallDir
     Copy-FileSafe $HostExe $InstallDir
+    Copy-FileSafe $UnlockExe $InstallDir
     Copy-Item -Path (Join-Path $SettingsOut "*") -Destination $InstallDir -Recurse -Force
+    Copy-Item -Path (Join-Path $DirIconOut "*") -Destination $InstallDir -Recurse -Force
     Copy-Item -Path (Join-Path $RootDir "AppxManifest.xml") -Destination $InstallDir -Force
     Copy-Item -Path (Join-Path $RootDir "assets\xMenuForge.ico") -Destination $InstallDir -Force
     New-Item -Path (Join-Path $InstallDir "Assets") -ItemType Directory -Force | Out-Null

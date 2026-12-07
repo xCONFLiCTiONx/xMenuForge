@@ -97,7 +97,7 @@ struct ExecutionConfig {
 
 struct IntegrationsConfig {
     bool modernContextMenuEnabled = true;
-    bool classicContextMenuEnabled = false;
+    bool classicContextMenuEnabled = true;
 };
 
 struct AppConfig {

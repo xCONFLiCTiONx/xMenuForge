@@ -16,6 +16,7 @@ namespace xMenuForge.Settings;
 public partial class MainWindow : Window
 {
     private AppConfig _config = new();
+    private MenuItemConfig? _selectedBuiltIn;
     private MenuItemConfig? _selectedCustom;
     private MenuItemConfig? _selectedRuleCmd;
     private Point _dragStartPoint;
@@ -366,23 +367,41 @@ public partial class MainWindow : Window
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            string glyph = item.Kind switch
+            var iconImg = item.Kind != "separator" ? IconPickerService.LoadIconPreview(item.Icon, _config.Appearance.IconTheme) : null;
+            if (iconImg != null)
             {
-                "category" => "\uE8B7",
-                "separator" => "\uE949",
-                _ => item.BuiltIn ? "\uE756" : "\uE943"
-            };
-            var iconTb = new TextBlock
+                var img = new Image
+                {
+                    Source = iconImg,
+                    Width = 16,
+                    Height = 16,
+                    Margin = new Thickness(0, 0, 10, 0),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+                Grid.SetColumn(img, 0);
+                grid.Children.Add(img);
+            }
+            else
             {
-                Text = glyph,
-                FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
-                FontSize = 13,
-                Foreground = item.Kind == "category" ? (Brush)FindResource("AccentBrush") : (Brush)FindResource("TextSecondaryBrush"),
-                Margin = new Thickness(0, 0, 10, 0),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            Grid.SetColumn(iconTb, 0);
-            grid.Children.Add(iconTb);
+                string glyph = item.Kind switch
+                {
+                    "category" => "\uE8B7",
+                    "separator" => "\uE949",
+                    _ => item.BuiltIn ? "\uE756" : "\uE943"
+                };
+                var iconTb = new TextBlock
+                {
+                    Text = glyph,
+                    FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                    FontSize = 13,
+                    Foreground = item.Kind == "category" ? (Brush)FindResource("AccentBrush") : (Brush)FindResource("TextSecondaryBrush"),
+                    Margin = new Thickness(0, 0, 10, 0),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                Grid.SetColumn(iconTb, 0);
+                grid.Children.Add(iconTb);
+            }
 
             var titleTb = new TextBlock
             {
@@ -649,6 +668,19 @@ public partial class MainWindow : Window
         RefreshRulesCommandList();
     }
 
+    private void DesignerChangeIcon_Click(object sender, RoutedEventArgs e)
+    {
+        var selected = GetSelectedDesignerItems().Where(s => s.Kind != "separator").ToList();
+        if (selected.Count == 0) return;
+        var picked = IconPickerService.PickIcon(this, selected[0].Icon);
+        if (picked == null) return;
+        foreach (var item in selected) item.Icon = picked;
+        SaveConfigWithFeedback($"Updated icon for {selected.Count} item(s)");
+        RefreshDesignerList();
+        RefreshBuiltInCommands();
+        RefreshCustomCommandsList();
+    }
+
     private void DesignerList_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
         DesignerRename_Click(sender, e);
@@ -844,87 +876,230 @@ public partial class MainWindow : Window
     }
 
     // =========================================================================
-    // 3. Built-in Commands
+    // 3. Built-in Commands (Full Master-Detail Editor + Native Icon Picker)
     // =========================================================================
 
     private void RefreshBuiltInCommands()
     {
-        BuiltInCommandsPanel.Children.Clear();
-        foreach (var item in _config.Items.Where(i => i.BuiltIn && i.Kind == "command").OrderBy(i => i.Order))
+        if (BuiltInList == null) return;
+        string? prevId = _selectedBuiltIn?.Id;
+        string filter = (BuiltInSearchBox?.Text ?? "").Trim();
+
+        BuiltInList.Items.Clear();
+
+        BuiltInCategoryCombo.Items.Clear();
+        BuiltInCategoryCombo.Items.Add(new ComboBoxItem { Content = "(Root Level)", Tag = "" });
+        foreach (var cat in _config.Items.Where(i => i.Kind == "category"))
         {
-            var card = new Border { Style = (Style)FindResource("CardBorder"), Padding = new Thickness(14, 10, 14, 10), Margin = new Thickness(0, 0, 0, 8) };
-            var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var left = new StackPanel();
-            left.Children.Add(new TextBlock { Text = item.Title, FontWeight = FontWeights.SemiBold, FontSize = 13.5 });
-            left.Children.Add(new TextBlock
-            {
-                Text = $"{item.Description}  •  Targets: {(item.Rules.ShowOnFiles ? "Files " : "")}{(item.Rules.ShowOnFolders ? "Folders " : "")}{(item.Rules.ShowOnBackground ? "Background" : "")}",
-                FontSize = 12,
-                Foreground = (Brush)FindResource("TextSecondaryBrush"),
-                Margin = new Thickness(0, 2, 0, 0)
-            });
-            Grid.SetColumn(left, 0);
-            grid.Children.Add(left);
-
-            var renameBtn = new Button
-            {
-                Content = "Rename",
-                Style = (Style)FindResource("SecondaryButton"),
-                Padding = new Thickness(10, 4, 10, 4),
-                Margin = new Thickness(8, 0, 0, 0),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            renameBtn.Click += (_, _) =>
-            {
-                var newName = DarkDialog.Prompt(this, "Rename Command", $"Enter a new display name for '{item.Title}':", item.Title);
-                if (string.IsNullOrWhiteSpace(newName) || newName.Trim() == item.Title) return;
-                item.Title = newName.Trim();
-                SaveConfigWithFeedback($"Renamed to '{item.Title}'");
-                RefreshBuiltInCommands();
-                RefreshDesignerList();
-                RefreshRulesCommandList();
-            };
-            Grid.SetColumn(renameBtn, 1);
-            grid.Children.Add(renameBtn);
-
-            var modCombo = new ComboBox { Width = 128, Margin = new Thickness(10, 0, 14, 0), VerticalAlignment = VerticalAlignment.Center, ToolTip = "Modifier key required to show this command" };
-            modCombo.Items.Add(new ComboBoxItem { Content = "Always", Tag = "none" });
-            modCombo.Items.Add(new ComboBoxItem { Content = "Hold Ctrl", Tag = "ctrl" });
-            modCombo.Items.Add(new ComboBoxItem { Content = "Hold Alt", Tag = "alt" });
-            modCombo.Items.Add(new ComboBoxItem { Content = "Ctrl + Alt", Tag = "ctrl_alt" });
-            SelectComboByTag(modCombo, item.Rules.ModifierKey);
-            modCombo.SelectionChanged += (_, _) =>
-            {
-                string m = GetSelectedComboTag(modCombo, "none");
-                if (item.Rules.ModifierKey != m)
-                {
-                    item.Rules.ModifierKey = m;
-                    SaveConfigWithFeedback($"Updated modifier for {item.Title}");
-                    RefreshDesignerList();
-                }
-            };
-            Grid.SetColumn(modCombo, 2);
-            grid.Children.Add(modCombo);
-
-            var toggle = new CheckBox
-            {
-                Style = (Style)FindResource("ToggleSwitch"),
-                IsChecked = item.Enabled,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            toggle.Checked += (_, _) => { item.Enabled = true; SaveConfigWithFeedback($"Enabled {item.Title}"); };
-            toggle.Unchecked += (_, _) => { item.Enabled = false; SaveConfigWithFeedback($"Disabled {item.Title}"); };
-            Grid.SetColumn(toggle, 3);
-            grid.Children.Add(toggle);
-
-            card.Child = grid;
-            BuiltInCommandsPanel.Children.Add(card);
+            BuiltInCategoryCombo.Items.Add(new ComboBoxItem { Content = cat.Title, Tag = cat.Id });
         }
+        foreach (var cmd in _config.Items.Where(i => i.Kind == "command" && string.IsNullOrEmpty(i.ParentId) && i.Id != prevId))
+        {
+            BuiltInCategoryCombo.Items.Add(new ComboBoxItem { Content = $"{cmd.Title} (Command Submenu)", Tag = cmd.Id });
+        }
+
+        var items = _config.Items
+            .Where(i => i.BuiltIn && i.Kind == "command")
+            .OrderBy(i => i.Order)
+            .ToList();
+
+        if (!string.IsNullOrEmpty(filter))
+        {
+            items = items.Where(i =>
+                i.Title.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                i.Description.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                i.BuiltInAction.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+
+        ListBoxItem? toSelect = null;
+        foreach (var item in items)
+        {
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var iconSrc = IconPickerService.LoadIconPreview(item.Icon, _config.Appearance.IconTheme);
+            if (iconSrc != null)
+            {
+                var img = new Image { Source = iconSrc, Width = 16, Height = 16, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+                RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+                Grid.SetColumn(img, 0);
+                row.Children.Add(img);
+            }
+            else
+            {
+                var glyph = new TextBlock
+                {
+                    Text = "\uE756",
+                    FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                    FontSize = 13,
+                    Foreground = (Brush)FindResource("TextSecondaryBrush"),
+                    Margin = new Thickness(0, 0, 8, 0),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                Grid.SetColumn(glyph, 0);
+                row.Children.Add(glyph);
+            }
+
+            var titleTb = new TextBlock
+            {
+                Text = item.Title,
+                Foreground = item.Enabled ? (Brush)FindResource("TextPrimaryBrush") : (Brush)FindResource("TextMutedBrush"),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(titleTb, 1);
+            row.Children.Add(titleTb);
+
+            var statusText = !item.Enabled ? "Off" : item.Rules.ModifierKey switch
+            {
+                "ctrl" => "Ctrl",
+                "alt" => "Alt",
+                "ctrl_alt" => "Ctrl+Alt",
+                _ => ""
+            };
+            if (!string.IsNullOrEmpty(statusText))
+            {
+                var badge = new TextBlock
+                {
+                    Text = statusText,
+                    FontSize = 10.5,
+                    Foreground = item.Enabled ? (Brush)FindResource("AccentBrush") : (Brush)FindResource("TextMutedBrush"),
+                    Margin = new Thickness(6, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                Grid.SetColumn(badge, 2);
+                row.Children.Add(badge);
+            }
+
+            var lbi = new ListBoxItem { Content = row, Tag = item.Id };
+            BuiltInList.Items.Add(lbi);
+            if (item.Id == prevId) toSelect = lbi;
+        }
+
+        if (toSelect != null)
+        {
+            BuiltInList.SelectedItem = toSelect;
+        }
+        else if (BuiltInList.Items.Count > 0 && _selectedBuiltIn == null)
+        {
+            BuiltInList.SelectedIndex = 0;
+        }
+    }
+
+    private void BuiltInSearchBox_TextChanged(object sender, TextChangedEventArgs e) => RefreshBuiltInCommands();
+
+    private void BuiltInList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (BuiltInList.SelectedItem is not ListBoxItem lbi || lbi.Tag is not string id)
+        {
+            _selectedBuiltIn = null;
+            BuiltInEditorPanel.IsEnabled = false;
+            return;
+        }
+        _selectedBuiltIn = _config.Items.FirstOrDefault(i => i.Id == id);
+        if (_selectedBuiltIn == null) return;
+
+        BuiltInEditorPanel.IsEnabled = true;
+        BuiltInEditorHeader.Text = _selectedBuiltIn.Title;
+        BuiltInActionBadge.Text = string.IsNullOrWhiteSpace(_selectedBuiltIn.BuiltInAction) ? "builtin" : _selectedBuiltIn.BuiltInAction;
+        BuiltInEnabledChk.IsChecked = _selectedBuiltIn.Enabled;
+        BuiltInTitleBox.Text = _selectedBuiltIn.Title;
+        BuiltInDescBox.Text = _selectedBuiltIn.Description;
+        SelectComboByTag(BuiltInCategoryCombo, _selectedBuiltIn.ParentId);
+        BuiltInIconBox.Text = _selectedBuiltIn.Icon;
+        BuiltInIconPreview.Source = IconPickerService.LoadIconPreview(_selectedBuiltIn.Icon, _config.Appearance.IconTheme);
+        BuiltInShowFilesChk.IsChecked = _selectedBuiltIn.Rules.ShowOnFiles;
+        BuiltInShowFoldersChk.IsChecked = _selectedBuiltIn.Rules.ShowOnFolders;
+        BuiltInShowBgChk.IsChecked = _selectedBuiltIn.Rules.ShowOnBackground;
+        BuiltInAllowMultiChk.IsChecked = _selectedBuiltIn.Rules.AllowMultiSelect;
+        SelectComboByTag(BuiltInModifierCombo, _selectedBuiltIn.Rules.ModifierKey);
+        BuiltInExtsBox.Text = string.Join(", ", _selectedBuiltIn.Rules.Extensions);
+
+        foreach (CheckBox chk in BuiltInCategoriesPanel.Children.OfType<CheckBox>())
+        {
+            string cat = chk.Tag as string ?? "";
+            chk.IsChecked = _selectedBuiltIn.Rules.FileCategories.Contains(cat, StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    private void BuiltInIconBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (BuiltInIconPreview != null)
+        {
+            BuiltInIconPreview.Source = IconPickerService.LoadIconPreview(BuiltInIconBox.Text, _config.Appearance.IconTheme);
+        }
+    }
+
+    private void BuiltInPickIcon_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedBuiltIn == null) return;
+        var picked = IconPickerService.PickIcon(this, BuiltInIconBox.Text);
+        if (picked != null)
+        {
+            BuiltInIconBox.Text = picked;
+        }
+    }
+
+    private void BuiltInResetIcon_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedBuiltIn == null) return;
+        var defItem = ConfigService.CreateDefaultConfig().Items.FirstOrDefault(i => i.Id == _selectedBuiltIn.Id);
+        if (defItem != null)
+        {
+            BuiltInIconBox.Text = defItem.Icon;
+        }
+    }
+
+    private void BuiltInResetItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedBuiltIn == null) return;
+        var defItem = ConfigService.CreateDefaultConfig().Items.FirstOrDefault(i => i.Id == _selectedBuiltIn.Id);
+        if (defItem == null) return;
+
+        _selectedBuiltIn.Enabled = defItem.Enabled;
+        _selectedBuiltIn.Title = defItem.Title;
+        _selectedBuiltIn.Description = defItem.Description;
+        _selectedBuiltIn.Icon = defItem.Icon;
+        _selectedBuiltIn.ParentId = defItem.ParentId;
+        _selectedBuiltIn.Rules = defItem.Rules;
+
+        SaveConfigWithFeedback($"Restored defaults for '{_selectedBuiltIn.Title}'");
+        RefreshBuiltInCommands();
+        RefreshDesignerList();
+        RefreshRulesCommandList();
+    }
+
+    private void BuiltInSave_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedBuiltIn == null) return;
+        _selectedBuiltIn.Enabled = BuiltInEnabledChk.IsChecked == true;
+        _selectedBuiltIn.Title = string.IsNullOrWhiteSpace(BuiltInTitleBox.Text) ? _selectedBuiltIn.Title : BuiltInTitleBox.Text.Trim();
+        _selectedBuiltIn.Description = BuiltInDescBox.Text.Trim();
+        _selectedBuiltIn.ParentId = GetSelectedComboTag(BuiltInCategoryCombo, "");
+        _selectedBuiltIn.Icon = BuiltInIconBox.Text.Trim();
+        _selectedBuiltIn.Rules.ShowOnFiles = BuiltInShowFilesChk.IsChecked == true;
+        _selectedBuiltIn.Rules.ShowOnFolders = BuiltInShowFoldersChk.IsChecked == true;
+        _selectedBuiltIn.Rules.ShowOnBackground = BuiltInShowBgChk.IsChecked == true;
+        _selectedBuiltIn.Rules.AllowMultiSelect = BuiltInAllowMultiChk.IsChecked == true;
+        _selectedBuiltIn.Rules.ModifierKey = GetSelectedComboTag(BuiltInModifierCombo, "none");
+        _selectedBuiltIn.Rules.FileCategories = BuiltInCategoriesPanel.Children
+            .OfType<CheckBox>()
+            .Where(c => c.IsChecked == true && c.Tag is string)
+            .Select(c => (string)c.Tag)
+            .ToList();
+        _selectedBuiltIn.Rules.Extensions = BuiltInExtsBox.Text
+            .Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries)
+            .Select(x => x.StartsWith('.') ? x.ToLowerInvariant() : "." + x.ToLowerInvariant())
+            .Distinct()
+            .ToList();
+
+        BuiltInEditorHeader.Text = _selectedBuiltIn.Title;
+        SaveConfigWithFeedback($"Saved '{_selectedBuiltIn.Title}'");
+        RefreshBuiltInCommands();
+        RefreshDesignerList();
+        RefreshRulesCommandList();
     }
 
     // =========================================================================
@@ -975,6 +1150,7 @@ public partial class MainWindow : Window
         SelectComboByTag(CustomWorkDirCombo, _selectedCustom.Runner.WorkingDirectoryMode);
         SelectComboByTag(CustomCategoryCombo, _selectedCustom.ParentId);
         CustomIconBox.Text = _selectedCustom.Icon;
+        CustomIconPreview.Source = IconPickerService.LoadIconPreview(_selectedCustom.Icon, _config.Appearance.IconTheme);
         CustomShowFilesChk.IsChecked = _selectedCustom.Rules.ShowOnFiles;
         CustomShowFoldersChk.IsChecked = _selectedCustom.Rules.ShowOnFolders;
         CustomShowBgChk.IsChecked = _selectedCustom.Rules.ShowOnBackground;
@@ -1076,10 +1252,18 @@ public partial class MainWindow : Window
         CustomIconBox.Text = PickRandomColorfulIcon(CustomIconBox.Text.Trim());
     }
 
+    private void CustomIconBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (CustomIconPreview != null)
+        {
+            CustomIconPreview.Source = IconPickerService.LoadIconPreview(CustomIconBox.Text, _config.Appearance.IconTheme);
+        }
+    }
+
     private void CustomBrowseIcon_Click(object sender, RoutedEventArgs e)
     {
-        var dlg = new OpenFileDialog { Filter = "Icons & Executables|*.ico;*.exe;*.dll|All Files|*.*" };
-        if (dlg.ShowDialog() == true) CustomIconBox.Text = dlg.FileName;
+        var picked = IconPickerService.PickIcon(this, CustomIconBox.Text);
+        if (picked != null) CustomIconBox.Text = picked;
     }
 
     // =========================================================================
@@ -1112,14 +1296,31 @@ public partial class MainWindow : Window
     private void LoadAppearanceFields()
     {
         AppRootTitleBox.Text = _config.Appearance.RootMenuTitle;
+        AppRootIconBox.Text = _config.Appearance.RootMenuIcon;
+        AppRootIconPreview.Source = IconPickerService.LoadIconPreview(_config.Appearance.RootMenuIcon, _config.Appearance.IconTheme);
         SelectComboByTag(AppIconThemeCombo, _config.Appearance.IconTheme);
         SelectComboByTag(AppSubmenuModeCombo, _config.Appearance.ModernSubmenuMode);
         AppShowIconsChk.IsChecked = _config.Appearance.ShowIcons;
     }
 
+    private void AppRootIconBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (AppRootIconPreview != null)
+        {
+            AppRootIconPreview.Source = IconPickerService.LoadIconPreview(AppRootIconBox.Text, _config.Appearance.IconTheme);
+        }
+    }
+
+    private void AppPickRootIcon_Click(object sender, RoutedEventArgs e)
+    {
+        var picked = IconPickerService.PickIcon(this, AppRootIconBox.Text);
+        if (picked != null) AppRootIconBox.Text = picked;
+    }
+
     private void SaveAppearance_Click(object sender, RoutedEventArgs e)
     {
         _config.Appearance.RootMenuTitle = string.IsNullOrWhiteSpace(AppRootTitleBox.Text) ? "xMenuForge" : AppRootTitleBox.Text.Trim();
+        _config.Appearance.RootMenuIcon = string.IsNullOrWhiteSpace(AppRootIconBox.Text) ? @"Icons\ICON.ico" : AppRootIconBox.Text.Trim();
         _config.Appearance.IconTheme = GetSelectedComboTag(AppIconThemeCombo, "auto");
         _config.Appearance.ModernSubmenuMode = GetSelectedComboTag(AppSubmenuModeCombo, "direct");
         _config.Appearance.ShowIcons = AppShowIconsChk.IsChecked == true;
@@ -1133,9 +1334,16 @@ public partial class MainWindow : Window
     private void BuildCategoryRuleCheckboxes()
     {
         RuleCategoriesPanel.Children.Clear();
+        BuiltInCategoriesPanel.Children.Clear();
         foreach (var cat in ConfigService.AllFileCategories)
         {
             RuleCategoriesPanel.Children.Add(new CheckBox
+            {
+                Content = cat,
+                Tag = cat,
+                Margin = new Thickness(0, 0, 16, 8)
+            });
+            BuiltInCategoriesPanel.Children.Add(new CheckBox
             {
                 Content = cat,
                 Tag = cat,

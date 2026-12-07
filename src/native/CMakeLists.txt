@@ -37,5 +37,18 @@ add_executable(xMenuForgeHost WIN32
   host/host.manifest
   host/host.rc
 )
-target_link_libraries(xMenuForgeHost PRIVATE xMenuForgeCommon ole32 user32 gdi32 comctl32 advapi32 bcrypt rstrtmgr)
+target_link_libraries(xMenuForgeHost PRIVATE xMenuForgeCommon ole32 oleaut32 uuid user32 gdi32 gdiplus comctl32 advapi32 bcrypt rstrtmgr iphlpapi ws2_32 wlanapi virtdisk)
 set_target_properties(xMenuForgeHost PROPERTIES OUTPUT_NAME "xMenuForge.Host")
+
+add_executable(xMenuForgeUnlockFiles WIN32
+  tools/unlock_files/unlock_file.cpp
+  tools/unlock_files/unlock_file.manifest
+  tools/unlock_files/unlock_file.rc
+)
+target_compile_definitions(xMenuForgeUnlockFiles PRIVATE UNICODE _UNICODE)
+if(MSVC)
+  target_compile_options(xMenuForgeUnlockFiles PRIVATE /utf-8 $<$<CONFIG:Release>:/O2 /Oi /Ot /GL>)
+  target_link_options(xMenuForgeUnlockFiles PRIVATE $<$<CONFIG:Release>:/LTCG /OPT:REF /OPT:ICF>)
+endif()
+target_link_libraries(xMenuForgeUnlockFiles PRIVATE ntdll psapi advapi32 user32 comctl32 ole32 shell32 dwmapi uxtheme)
+set_target_properties(xMenuForgeUnlockFiles PROPERTIES OUTPUT_NAME "UnlockFiles")

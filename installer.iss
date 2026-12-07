@@ -44,4 +44,8 @@ Filename: "{app}\xMenuForge.Host.exe"; Parameters: "--register"; StatusMsg: "Reg
 Filename: "{app}\xMenuForge.Settings.exe"; Description: "Launch xMenuForge Settings"; Flags: nowait postinstall skipifsilent shellexec
 
 [UninstallRun]
+Filename: "taskkill.exe"; Parameters: "/F /IM xMenuForge.Settings.exe"; Flags: runhidden; RunOnceId: "KillXMenuForgeSettings"
+Filename: "taskkill.exe"; Parameters: "/F /IM xMenuForge.Host.exe"; Flags: runhidden; RunOnceId: "KillXMenuForgeHost"
+Filename: "taskkill.exe"; Parameters: "/F /IM DirectoryIconTool.exe"; Flags: runhidden; RunOnceId: "KillXMenuForgeDirIcon"
+Filename: "taskkill.exe"; Parameters: "/F /IM UnlockFiles.exe"; Flags: runhidden; RunOnceId: "KillXMenuForgeUnlock"
 Filename: "{app}\xMenuForge.Host.exe"; Parameters: "--unregister"; RunOnceId: "UnregisterXMenuForge"; StatusMsg: "Unregistering Explorer Integration..."; Flags: runhidden waituntilterminated

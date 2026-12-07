@@ -71,7 +71,7 @@ public sealed class IntegrationsConfig
     public bool ModernContextMenuEnabled { get; set; } = true;
 
     [JsonPropertyName("classicContextMenuEnabled")]
-    public bool ClassicContextMenuEnabled { get; set; } = false;
+    public bool ClassicContextMenuEnabled { get; set; } = true;
 }
 
 public sealed class MenuItemConfig

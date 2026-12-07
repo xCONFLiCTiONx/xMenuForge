@@ -214,6 +214,7 @@
                             <Button Content="Move to Root" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0" Click="DesignerUnnest_Click"/>
                             <Button Content="Toggle Enabled" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0" Click="DesignerToggleEnabled_Click"/>
                             <Button Content="Rename" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0" ToolTip="Rename selected item (F2 or Double-Click)" Click="DesignerRename_Click"/>
+                            <Button Content="Change Icon" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0" ToolTip="Pick icon using Windows Icon Picker (defaults to imageres.dll)" Click="DesignerChangeIcon_Click"/>
                             <ComboBox x:Name="DesignerModifierCombo" Width="138" Margin="0,0,8,0" ToolTip="Set modifier key for selected item" SelectionChanged="DesignerModifier_Changed">
                                 <ComboBoxItem Content="Key: Always" Tag="none"/>
                                 <ComboBoxItem Content="Key: Hold Ctrl" Tag="ctrl"/>
@@ -283,13 +284,118 @@
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
-                        <StackPanel Grid.Row="0" Margin="0,0,0,14">
+                        <StackPanel Grid.Row="0" Margin="0,0,0,12">
                             <TextBlock Text="Built-in Commands" FontSize="22" FontWeight="SemiBold"/>
-                            <TextBlock Text="All xToolsMenu essentials carried forward natively — enable, rename, or configure context visibility." Foreground="{StaticResource TextSecondaryBrush}" Margin="0,2,0,0"/>
+                            <TextBlock Text="All native built-in tools are optional — toggle them on/off, customize icons with the Windows Icon Picker, move between categories, or fine-tune visibility rules." Foreground="{StaticResource TextSecondaryBrush}" Margin="0,2,0,0"/>
                         </StackPanel>
-                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-                            <StackPanel x:Name="BuiltInCommandsPanel"/>
-                        </ScrollViewer>
+
+                        <Grid Grid.Row="1">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="290"/>
+                                <ColumnDefinition Width="14"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+
+                            <Border Grid.Column="0" Style="{StaticResource CardBorder}" Padding="8">
+                                <DockPanel>
+                                    <TextBox x:Name="BuiltInSearchBox" DockPanel.Dock="Top" Margin="2,0,2,8"
+                                             ToolTip="Filter built-in commands by name or action"
+                                             TextChanged="BuiltInSearchBox_TextChanged"/>
+                                    <ListBox x:Name="BuiltInList" SelectionChanged="BuiltInList_SelectionChanged" BorderThickness="0" Background="Transparent"/>
+                                </DockPanel>
+                            </Border>
+
+                            <Border Grid.Column="2" Style="{StaticResource CardBorder}">
+                                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                    <StackPanel x:Name="BuiltInEditorPanel" IsEnabled="False">
+                                        <DockPanel Margin="0,0,0,12">
+                                            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <TextBlock x:Name="BuiltInEditorHeader" Text="Select a built-in command" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                                <Border Background="#1D273B" CornerRadius="4" Padding="7,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock x:Name="BuiltInActionBadge" Text="native" FontSize="11" FontFamily="Cascadia Code, Consolas" Foreground="{StaticResource AccentBrush}"/>
+                                                </Border>
+                                            </StackPanel>
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                                <CheckBox x:Name="BuiltInEnabledChk" Style="{StaticResource ToggleSwitch}" Content="Enabled" Margin="0,0,12,0" VerticalAlignment="Center"/>
+                                                <Button Content="Reset Item" Style="{StaticResource SecondaryButton}" Click="BuiltInResetItem_Click" ToolTip="Restore this command's default title, icon, and rules"/>
+                                            </StackPanel>
+                                        </DockPanel>
+
+                                        <Grid Margin="0,0,0,10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="12"/>
+                                                <ColumnDefinition Width="220"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="Display Name" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                                                <TextBox x:Name="BuiltInTitleBox"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2">
+                                                <TextBlock Text="Category / Parent Menu" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                                                <ComboBox x:Name="BuiltInCategoryCombo"/>
+                                            </StackPanel>
+                                        </Grid>
+
+                                        <TextBlock Text="Description" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                                        <TextBox x:Name="BuiltInDescBox" Margin="0,0,0,10"/>
+
+                                        <TextBlock Text="Icon (Windows Icon Picker defaults to imageres.dll)" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                                        <Grid Margin="0,0,0,12">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="36"/>
+                                                <ColumnDefinition Width="8"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="8"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="8"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Border Grid.Column="0" Width="36" Height="32" CornerRadius="6" Background="#111318" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1">
+                                                <Image x:Name="BuiltInIconPreview" Width="20" Height="20" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                            </Border>
+                                            <TextBox x:Name="BuiltInIconBox" Grid.Column="2" TextChanged="BuiltInIconBox_TextChanged"/>
+                                            <Button Content="Choose Icon..." Style="{StaticResource SecondaryButton}" Grid.Column="4" Click="BuiltInPickIcon_Click"/>
+                                            <Button Content="Reset Icon" Style="{StaticResource SecondaryButton}" Grid.Column="6" Click="BuiltInResetIcon_Click"/>
+                                        </Grid>
+
+                                        <TextBlock Text="Target Surfaces" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,6"/>
+                                        <WrapPanel Margin="0,0,0,12">
+                                            <CheckBox x:Name="BuiltInShowFilesChk" Content="Selected Files" Margin="0,0,18,6"/>
+                                            <CheckBox x:Name="BuiltInShowFoldersChk" Content="Selected Folders" Margin="0,0,18,6"/>
+                                            <CheckBox x:Name="BuiltInShowBgChk" Content="Directory Background" Margin="0,0,18,6"/>
+                                            <CheckBox x:Name="BuiltInAllowMultiChk" Content="Allow Multi-Selection" Margin="0,0,18,6"/>
+                                        </WrapPanel>
+
+                                        <TextBlock Text="File Categories (leave all unchecked to allow every file type)" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,6"/>
+                                        <WrapPanel x:Name="BuiltInCategoriesPanel" Margin="0,0,0,12"/>
+
+                                        <Grid Margin="0,0,0,14">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="12"/>
+                                                <ColumnDefinition Width="210"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="Extension Filter (optional, comma-separated e.g. .zip, .db)" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                                                <TextBox x:Name="BuiltInExtsBox"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2">
+                                                <TextBlock Text="Modifier Key to Reveal" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                                                <ComboBox x:Name="BuiltInModifierCombo">
+                                                    <ComboBoxItem Content="Always (Normal Click)" Tag="none"/>
+                                                    <ComboBoxItem Content="Hold Ctrl" Tag="ctrl"/>
+                                                    <ComboBoxItem Content="Hold Alt" Tag="alt"/>
+                                                    <ComboBoxItem Content="Hold Ctrl + Alt" Tag="ctrl_alt"/>
+                                                </ComboBox>
+                                            </StackPanel>
+                                        </Grid>
+
+                                        <Button Content="Save Built-in Command" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Click="BuiltInSave_Click"/>
+                                    </StackPanel>
+                                </ScrollViewer>
+                            </Border>
+                        </Grid>
                     </Grid>
 
                     <!-- 4. CUSTOM COMMANDS -->
@@ -393,18 +499,23 @@
                                             </StackPanel>
                                         </Grid>
 
-                                        <TextBlock Text="Icon Path (optional — .ico, .exe, or dll,index)" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                                        <TextBlock Text="Icon Path (Windows Icon Picker defaults to imageres.dll)" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4"/>
                                         <Grid Margin="0,0,0,10">
                                             <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="36"/>
+                                                <ColumnDefinition Width="8"/>
                                                 <ColumnDefinition Width="*"/>
                                                 <ColumnDefinition Width="8"/>
                                                 <ColumnDefinition Width="Auto"/>
                                                 <ColumnDefinition Width="8"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
-                                            <TextBox x:Name="CustomIconBox" Grid.Column="0"/>
-                                            <Button Content="Random" Style="{StaticResource SecondaryButton}" Grid.Column="2" Click="CustomRandomIcon_Click" ToolTip="Pick a random colorful Windows 11 icon"/>
-                                            <Button Content="Browse..." Style="{StaticResource SecondaryButton}" Grid.Column="4" Click="CustomBrowseIcon_Click"/>
+                                            <Border Grid.Column="0" Width="36" Height="32" CornerRadius="6" Background="#111318" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1">
+                                                <Image x:Name="CustomIconPreview" Width="20" Height="20" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                            </Border>
+                                            <TextBox x:Name="CustomIconBox" Grid.Column="2" TextChanged="CustomIconBox_TextChanged"/>
+                                            <Button Content="Random" Style="{StaticResource SecondaryButton}" Grid.Column="4" Click="CustomRandomIcon_Click" ToolTip="Pick a random colorful Windows 11 icon"/>
+                                            <Button Content="Choose Icon..." Style="{StaticResource SecondaryButton}" Grid.Column="6" Click="CustomBrowseIcon_Click"/>
                                         </Grid>
 
                                         <WrapPanel Margin="0,4,0,12">
@@ -523,6 +634,22 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Text="Root Menu Label" VerticalAlignment="Center" Foreground="{StaticResource TextSecondaryBrush}"/>
                                         <TextBox x:Name="AppRootTitleBox" Grid.Column="1"/>
+                                    </Grid>
+                                    <Grid Margin="0,0,0,12">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="240"/>
+                                            <ColumnDefinition Width="36"/>
+                                            <ColumnDefinition Width="8"/>
+                                            <ColumnDefinition Width="276"/>
+                                            <ColumnDefinition Width="8"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="Root Menu Icon" VerticalAlignment="Center" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                        <Border Grid.Column="1" Width="36" Height="32" CornerRadius="6" Background="#111318" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1">
+                                            <Image x:Name="AppRootIconPreview" Width="20" Height="20" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                        </Border>
+                                        <TextBox x:Name="AppRootIconBox" Grid.Column="3" TextChanged="AppRootIconBox_TextChanged"/>
+                                        <Button Content="Choose Icon..." Style="{StaticResource SecondaryButton}" Grid.Column="5" Click="AppPickRootIcon_Click"/>
                                     </Grid>
                                     <Grid Margin="0,0,0,12">
                                         <Grid.ColumnDefinitions>
