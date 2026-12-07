@@ -1494,10 +1494,11 @@ bool TryRunExtendedBuiltIn(
             ? targetDir
             : (!ctx.paths.empty() ? ctx.paths[0] : targetDir);
         std::wstring params = target.empty() ? L"" : (L"\"" + target + L"\"");
+        const wchar_t* verb = (act == L"unlock_files") ? L"runas" : L"open";
         AllowSetForegroundWindow(ASFW_ANY);
         HINSTANCE res = ShellExecuteW(
             nullptr,
-            L"open",
+            verb,
             toolExe.c_str(),
             params.empty() ? nullptr : params.c_str(),
             hostBuf,

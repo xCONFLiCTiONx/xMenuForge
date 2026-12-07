@@ -6,17 +6,19 @@
 
 #include <algorithm>
 #include <atomic>
-#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <mutex>
 #include <new>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include "../common/Config.h"
+#include "../common/FileTypes.h"
+#include "../common/Theme.h"
 
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "shell32.lib")
@@ -41,7 +43,7 @@ int MatchSlotClsid(REFCLSID clsid) {
     if (clsid == CLSID_XMenuForgeRoot) return 0;
     for (int slot = 1; slot < kMaxRootSlots; ++slot) {
         CLSID c = CLSID_XMenuForgeRoot;
-        c.Data4[7] = static_cast<unsigned char>(0x10 + slot); // 0x11 .. 0x1B
+        c.Data4[7] = static_cast<unsigned char>(0x10 + slot); // 0x11 .. 0x1F
         if (clsid == c) return slot;
     }
     return -1;
@@ -58,8 +60,8 @@ HMODULE g_hModule = nullptr;
 std::atomic_ulong g_objects{0};
 std::atomic_ulong g_locks{0};
 
-std::wstring GetModuleDir() {
-    static std::wstring cached = []() {
+const std::wstring& GetModuleDir() {
+    static const std::wstring cached = []() {
         WCHAR buf[MAX_PATH] = {};
         if (GetModuleFileNameW(g_hModule, buf, MAX_PATH) == 0) return std::wstring{};
         PathRemoveFileSpecW(buf);
@@ -68,14 +70,91 @@ std::wstring GetModuleDir() {
     return cached;
 }
 
+// ============================================================================
+// Precomputed immutable config snapshot (O(1) lookups, zero per-click sorting)
+// ============================================================================
+
+struct PrecomputedConfig {
+    xmf::AppConfig config;
+    bool singleRootMode = false;
+    std::wstring resolvedRootIcon;
+    std::vector<const xmf::MenuItem*> topItems;
+    std::unordered_map<std::wstring, std::vector<const xmf::MenuItem*>> childrenByParent;
+    std::unordered_set<std::wstring> parentsWithEnabledChildren;
+    std::unordered_map<std::wstring, std::wstring> resolvedIcons;
+
+    const std::vector<const xmf::MenuItem*>& GetChildren(const std::wstring& parentId) const {
+        static const std::vector<const xmf::MenuItem*> kEmpty;
+        auto it = childrenByParent.find(parentId);
+        return it != childrenByParent.end() ? it->second : kEmpty;
+    }
+
+    bool HasEnabledChildren(const std::wstring& parentId) const {
+        return parentsWithEnabledChildren.find(parentId) != parentsWithEnabledChildren.end();
+    }
+
+    const std::wstring& GetResolvedIcon(const std::wstring& spec) const {
+        static const std::wstring kEmpty;
+        if (spec.empty()) return kEmpty;
+        auto it = resolvedIcons.find(spec);
+        return it != resolvedIcons.end() ? it->second : kEmpty;
+    }
+};
+
+std::shared_ptr<const PrecomputedConfig> BuildPrecomputedConfig(xmf::AppConfig&& raw) {
+    auto pre = std::make_shared<PrecomputedConfig>();
+    pre->config = std::move(raw);
+
+    const auto& mode = pre->config.appearance.modernSubmenuMode;
+    pre->singleRootMode = (mode == L"single" || mode == L"flatten" || mode == L"single_root" || mode == L"flyout");
+
+    for (const auto& it : pre->config.items) {
+        if (!it.enabled) continue;
+        pre->childrenByParent[it.parentId].push_back(&it);
+        if (it.kind != xmf::ItemKind::Separator) {
+            if (it.parentId.empty()) {
+                pre->topItems.push_back(&it);
+            } else {
+                pre->parentsWithEnabledChildren.insert(it.parentId);
+            }
+        }
+    }
+
+    auto byOrder = [](const xmf::MenuItem* a, const xmf::MenuItem* b) {
+        return a->order < b->order;
+    };
+    std::stable_sort(pre->topItems.begin(), pre->topItems.end(), byOrder);
+    for (auto& [_, kids] : pre->childrenByParent) {
+        std::stable_sort(kids.begin(), kids.end(), byOrder);
+    }
+
+    // Resolve all icon paths once per config reload so GetIcon() is lock-free and disk-free
+    if (pre->config.appearance.showIcons) {
+        auto resolveOnce = [&](const std::wstring& spec) {
+            if (spec.empty()) return;
+            if (pre->resolvedIcons.find(spec) == pre->resolvedIcons.end()) {
+                pre->resolvedIcons.emplace(spec, xmf::ResolveIconPath(spec, pre->config.appearance, g_hModule));
+            }
+        };
+        resolveOnce(pre->config.appearance.rootMenuIcon);
+        pre->resolvedRootIcon = pre->GetResolvedIcon(pre->config.appearance.rootMenuIcon);
+        for (const auto& it : pre->config.items) {
+            if (it.enabled && !it.icon.empty()) {
+                resolveOnce(it.icon);
+            }
+        }
+    }
+
+    return pre;
+}
+
 struct CachedConfigState {
     std::mutex mtx;
     FILETIME lastWrite{};
     DWORD lastSize = 0;
     ULONGLONG lastStatTick = 0;
-    std::shared_ptr<const xmf::AppConfig> config;
-    std::vector<const xmf::MenuItem*> topItems;
-    std::unordered_map<std::wstring, std::wstring> iconCache;
+    bool lastSystemDark = true;
+    std::shared_ptr<const PrecomputedConfig> precomputed;
 };
 
 CachedConfigState& ConfigCache() {
@@ -83,23 +162,22 @@ CachedConfigState& ConfigCache() {
     return state;
 }
 
-std::shared_ptr<const xmf::AppConfig> GetCachedConfig(std::vector<const xmf::MenuItem*>* outTopItems = nullptr) {
+std::shared_ptr<const PrecomputedConfig> GetCachedConfig() {
     auto& st = ConfigCache();
     std::lock_guard<std::mutex> lock(st.mtx);
 
     ULONGLONG now = GetTickCount64();
-    // Avoid even stat'ing the file 16 times within the same right-click (250ms window)
-    if (st.config && (now - st.lastStatTick) < 250) {
-        if (outTopItems) *outTopItems = st.topItems;
-        return st.config;
+    // Avoid stat'ing config.json 16 times within the same right-click burst (250ms window)
+    if (st.precomputed && (now - st.lastStatTick) < 250) {
+        return st.precomputed;
     }
 
     st.lastStatTick = now;
+    const std::wstring& path = xmf::GetConfigPath();
     WIN32_FILE_ATTRIBUTE_DATA fad{};
-    std::wstring path = xmf::GetConfigPath();
-    bool needReload = !st.config;
+    bool needReload = !st.precomputed;
     if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) {
-        if (!st.config ||
+        if (!st.precomputed ||
             fad.ftLastWriteTime.dwLowDateTime != st.lastWrite.dwLowDateTime ||
             fad.ftLastWriteTime.dwHighDateTime != st.lastWrite.dwHighDateTime ||
             fad.nFileSizeLow != st.lastSize) {
@@ -109,56 +187,259 @@ std::shared_ptr<const xmf::AppConfig> GetCachedConfig(std::vector<const xmf::Men
         }
     }
 
-    if (needReload) {
-        auto fresh = std::make_shared<xmf::AppConfig>(xmf::LoadConfig());
-        st.topItems.clear();
-        for (const auto& it : fresh->items) {
-            if (it.enabled && it.parentId.empty() && it.kind != xmf::ItemKind::Separator) {
-                st.topItems.push_back(&it);
-            }
+    if (!needReload && st.precomputed->config.appearance.iconTheme == L"auto") {
+        bool sysDark = xmf::theme::IsSystemDarkMode();
+        if (sysDark != st.lastSystemDark) {
+            st.lastSystemDark = sysDark;
+            needReload = true;
         }
-        std::stable_sort(st.topItems.begin(), st.topItems.end(), [](const xmf::MenuItem* a, const xmf::MenuItem* b) {
-            return a->order < b->order;
-        });
-        st.iconCache.clear();
-        st.config = std::move(fresh);
     }
 
-    if (outTopItems) *outTopItems = st.topItems;
-    return st.config;
+    if (needReload) {
+        st.lastSystemDark = xmf::theme::IsSystemDarkMode();
+        st.precomputed = BuildPrecomputedConfig(xmf::LoadConfig());
+    }
+
+    return st.precomputed;
 }
 
-std::wstring ResolveIconPathCached(const std::wstring& spec, const xmf::AppearanceConfig& appearance) {
-    if (spec.empty()) return {};
-    auto& st = ConfigCache();
-    std::lock_guard<std::mutex> lock(st.mtx);
-    auto it = st.iconCache.find(spec);
-    if (it != st.iconCache.end()) return it->second;
-    std::wstring resolved = xmf::ResolveIconPath(spec, appearance, g_hModule);
-    st.iconCache[spec] = resolved;
-    return resolved;
+// ============================================================================
+// Modifier Snapshot & Fast Lazy Selection Probe
+// ============================================================================
+
+struct ModifierSnapshot {
+    bool ctrl = false;
+    bool alt = false;
+
+    static ModifierSnapshot Capture() {
+        ModifierSnapshot m;
+        m.ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+        m.alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+        return m;
+    }
+
+    ModifierSnapshot WithCurrent() const {
+        ModifierSnapshot m;
+        m.ctrl = ctrl || ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0);
+        m.alt = alt || ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0);
+        return m;
+    }
+
+    void ApplyTo(xmf::SelectionContext& ctx) const {
+        ctx.ctrlHeld = ctrl || ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0);
+        ctx.altHeld = alt || ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0);
+    }
+};
+
+bool MatchesModifierKeyFast(const xmf::MenuItem& item, const ModifierSnapshot& mod) {
+    const std::wstring& key = item.rules.modifierKey;
+    if (key.empty() || key == L"none") return true;
+    if (key == L"ctrl") return mod.ctrl;
+    if (key == L"alt") return mod.alt;
+    if (key == L"ctrl_alt") return mod.ctrl && mod.alt;
+    return true;
 }
 
-bool HasEnabledChildren(const xmf::AppConfig& cfg, const std::wstring& parentId) {
-    for (const auto& it : cfg.items) {
-        if (it.enabled && it.parentId == parentId && it.kind != xmf::ItemKind::Separator) {
-            return true;
+// Lightweight probe for GetState(): avoids COM folder-view queries on background
+// clicks, uses in-memory SFGAO_FOLDER instead of disk GetFileAttributesW, and only
+// extracts file paths/extensions if an item actually has extension/category rules.
+class SelectionProbe {
+public:
+    SelectionProbe(IShellItemArray* items, const ModifierSnapshot& mod)
+        : items_(items), mod_(mod.WithCurrent()) {
+        if (items_) {
+            if (SUCCEEDED(items_->GetCount(&count_)) && count_ > 0) {
+                isBackground_ = false;
+                IShellItem* first = nullptr;
+                if (SUCCEEDED(items_->GetItemAt(0, &first)) && first) {
+                    SFGAOF sfgao = 0;
+                    if (SUCCEEDED(first->GetAttributes(SFGAO_FOLDER, &sfgao))) {
+                        isFolder_ = (sfgao & SFGAO_FOLDER) != 0;
+                    }
+                    first->Release();
+                }
+            } else {
+                count_ = 0;
+                isBackground_ = true;
+            }
+        } else {
+            count_ = 0;
+            isBackground_ = true;
+        }
+    }
+
+    const ModifierSnapshot& Modifiers() const { return mod_; }
+    bool IsBackground() const { return isBackground_; }
+    bool IsFolder() const { return isFolder_; }
+    DWORD Count() const { return count_; }
+
+    const std::vector<std::wstring>& Extensions() {
+        EnsureExtensionsLoaded();
+        return extensions_;
+    }
+
+    const std::vector<std::wstring>& Categories() {
+        EnsureCategoriesLoaded();
+        return categories_;
+    }
+
+private:
+    void EnsureExtensionsLoaded() {
+        if (extensionsLoaded_) return;
+        extensionsLoaded_ = true;
+        if (!items_ || count_ == 0) return;
+        extensions_.reserve(count_);
+        for (DWORD i = 0; i < count_; ++i) {
+            IShellItem* item = nullptr;
+            if (SUCCEEDED(items_->GetItemAt(i, &item)) && item) {
+                PWSTR path = nullptr;
+                if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) {
+                    extensions_.push_back(xmf::NormalizeExtension(path));
+                    CoTaskMemFree(path);
+                }
+                item->Release();
+            }
+        }
+    }
+
+    void EnsureCategoriesLoaded() {
+        if (categoriesLoaded_) return;
+        categoriesLoaded_ = true;
+        EnsureExtensionsLoaded();
+        categories_.reserve(extensions_.size());
+        for (const auto& ext : extensions_) {
+            categories_.push_back(xmf::GetFileCategoryForExtension(ext));
+        }
+    }
+
+    IShellItemArray* items_ = nullptr;
+    ModifierSnapshot mod_;
+    DWORD count_ = 0;
+    bool isBackground_ = true;
+    bool isFolder_ = false;
+    bool extensionsLoaded_ = false;
+    bool categoriesLoaded_ = false;
+    std::vector<std::wstring> extensions_;
+    std::vector<std::wstring> categories_;
+};
+
+bool MatchesProbe(const xmf::MenuItem& item, SelectionProbe& probe) {
+    if (!item.enabled) return false;
+    if (item.kind == xmf::ItemKind::Separator) return true;
+    if (!MatchesModifierKeyFast(item, probe.Modifiers())) return false;
+    if (item.kind == xmf::ItemKind::Category) return true;
+
+    if (item.builtIn && item.builtInAction == L"settings") {
+        return true;
+    }
+
+    if (probe.IsBackground()) {
+        return item.rules.showOnBackground;
+    }
+
+    if (!item.rules.allowMultiSelect && probe.Count() > 1) {
+        return false;
+    }
+
+    if (probe.IsFolder()) {
+        return item.rules.showOnFolders;
+    }
+
+    if (!item.rules.showOnFiles) return false;
+
+    if (!item.rules.extensions.empty()) {
+        const auto& exts = probe.Extensions();
+        for (const auto& ext : exts) {
+            bool found = false;
+            for (const auto& allowed : item.rules.extensions) {
+                if (_wcsicmp(ext.c_str(), allowed.c_str()) == 0) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) return false;
+        }
+    }
+
+    if (!item.rules.fileCategories.empty()) {
+        const auto& cats = probe.Categories();
+        for (const auto& cat : cats) {
+            bool found = false;
+            for (const auto& allowed : item.rules.fileCategories) {
+                if (_wcsicmp(cat.c_str(), allowed.c_str()) == 0) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) return false;
+        }
+    }
+
+    return true;
+}
+
+bool HasAnyVisibleCommandFast(const PrecomputedConfig& pre, const std::wstring& parentId, SelectionProbe& probe) {
+    for (const auto* item : pre.GetChildren(parentId)) {
+        if (item->kind == xmf::ItemKind::Command) {
+            if (MatchesProbe(*item, probe)) return true;
+        } else if (item->kind == xmf::ItemKind::Category) {
+            if (MatchesModifierKeyFast(*item, probe.Modifiers()) && HasAnyVisibleCommandFast(pre, item->id, probe)) {
+                return true;
+            }
         }
     }
     return false;
 }
 
+bool HasAnyVisibleCommandCtx(const PrecomputedConfig& pre, const std::wstring& parentId, const xmf::SelectionContext& ctx) {
+    for (const auto* item : pre.GetChildren(parentId)) {
+        if (item->kind == xmf::ItemKind::Command) {
+            if (xmf::MatchesContext(*item, ctx)) return true;
+        } else if (item->kind == xmf::ItemKind::Category) {
+            if (xmf::MatchesContext(*item, ctx) && HasAnyVisibleCommandCtx(pre, item->id, ctx)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+std::vector<const xmf::MenuItem*> GetVisibleChildrenFast(const PrecomputedConfig& pre, const std::wstring& parentId, const xmf::SelectionContext& ctx) {
+    const auto& kids = pre.GetChildren(parentId);
+    std::vector<const xmf::MenuItem*> cleaned;
+    cleaned.reserve(kids.size());
+
+    for (const auto* item : kids) {
+        if (item->kind == xmf::ItemKind::Separator) {
+            if (cleaned.empty() || cleaned.back()->kind == xmf::ItemKind::Separator) continue;
+            cleaned.push_back(item);
+        } else if (item->kind == xmf::ItemKind::Command) {
+            if (xmf::MatchesContext(*item, ctx)) cleaned.push_back(item);
+        } else if (item->kind == xmf::ItemKind::Category) {
+            if (xmf::MatchesContext(*item, ctx) && HasAnyVisibleCommandCtx(pre, item->id, ctx)) {
+                cleaned.push_back(item);
+            }
+        }
+    }
+    while (!cleaned.empty() && cleaned.back()->kind == xmf::ItemKind::Separator) {
+        cleaned.pop_back();
+    }
+    return cleaned;
+}
+
+// Full context extraction (used only on Invoke)
 xmf::SelectionContext ExtractContext(IShellItemArray* items, IUnknown* site) {
     xmf::SelectionContext ctx;
     if (items) {
         DWORD count = 0;
         if (SUCCEEDED(items->GetCount(&count)) && count > 0) {
+            ctx.paths.reserve(count);
             for (DWORD i = 0; i < count; ++i) {
                 IShellItem* item = nullptr;
                 if (SUCCEEDED(items->GetItemAt(i, &item)) && item) {
                     PWSTR path = nullptr;
                     if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) {
-                        ctx.paths.push_back(path);
+                        ctx.paths.emplace_back(path);
                         CoTaskMemFree(path);
                     }
                     item->Release();
@@ -182,7 +463,7 @@ xmf::SelectionContext ExtractContext(IShellItemArray* items, IUnknown* site) {
                             if (SUCCEEDED(fv->GetFolder(IID_PPV_ARGS(&folder))) && folder) {
                                 PWSTR path = nullptr;
                                 if (SUCCEEDED(folder->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) {
-                                    ctx.paths.push_back(path);
+                                    ctx.paths.emplace_back(path);
                                     CoTaskMemFree(path);
                                 }
                                 folder->Release();
@@ -223,8 +504,9 @@ std::wstring WriteTargetsTempFile(const std::vector<std::wstring>& paths) {
 }
 
 void LaunchHost(const std::wstring& modeFlag, const std::wstring& itemId, const xmf::SelectionContext& ctx) {
-    std::wstring hostExe = GetModuleDir() + L"\\xMenuForge.Host.exe";
-    if (!PathFileExistsW(hostExe.c_str())) {
+    const std::wstring& modDir = GetModuleDir();
+    std::wstring hostExe = modDir + L"\\xMenuForge.Host.exe";
+    if (GetFileAttributesW(hostExe.c_str()) == INVALID_FILE_ATTRIBUTES) {
         xmf::AppendDiagnosticLog(L"ERROR", L"xMenuForge.Host.exe not found at: " + hostExe);
         return;
     }
@@ -260,7 +542,7 @@ void LaunchHost(const std::wstring& modeFlag, const std::wstring& itemId, const 
             FALSE,
             CREATE_NO_WINDOW,
             nullptr,
-            GetModuleDir().c_str(),
+            modDir.c_str(),
             &si,
             &pi)) {
         CloseHandle(pi.hThread);
@@ -270,46 +552,158 @@ void LaunchHost(const std::wstring& modeFlag, const std::wstring& itemId, const 
     }
 }
 
-struct ModifierSnapshot {
-    bool ctrl = false;
-    bool alt = false;
+// ============================================================================
+// Installed Editor Discovery (10-min cache + async stale refresh)
+// ============================================================================
 
-    static ModifierSnapshot Capture() {
-        ModifierSnapshot m;
-        m.ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-        m.alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
-        return m;
-    }
-
-    void ApplyTo(xmf::SelectionContext& ctx) const {
-        ctx.ctrlHeld = ctrl || ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0);
-        ctx.altHeld = alt || ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0);
-    }
+struct EditorCacheState {
+    std::mutex mtx;
+    ULONGLONG lastScanTick = 0;
+    std::atomic<bool> refreshInFlight{false};
+    std::vector<std::pair<std::wstring, std::wstring>> editors;
 };
+
+EditorCacheState& EditorCache() {
+    static EditorCacheState st;
+    return st;
+}
+
+std::vector<std::pair<std::wstring, std::wstring>> ScanInstalledEditorsSync() {
+    std::vector<std::pair<std::wstring, std::wstring>> editors;
+    auto addEditor = [&](const std::wstring& name, const std::wstring& exe) {
+        if (exe.empty() || GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+        const wchar_t* newFile = PathFindFileNameW(exe.c_str());
+        for (const auto& e : editors) {
+            if (_wcsicmp(e.second.c_str(), exe.c_str()) == 0 ||
+                _wcsicmp(e.first.c_str(), name.c_str()) == 0 ||
+                _wcsicmp(PathFindFileNameW(e.second.c_str()), newFile) == 0) {
+                return;
+            }
+        }
+        editors.emplace_back(name, exe);
+    };
+
+    const std::pair<const wchar_t*, const wchar_t*> common[] = {
+        {L"Visual Studio Code", L"code.exe"},
+        {L"Notepad++", L"notepad++.exe"},
+        {L"Sublime Text", L"sublime_text.exe"},
+        {L"Cursor", L"cursor.exe"},
+    };
+    for (const auto& [name, exeName] : common) {
+        WCHAR buf[MAX_PATH] = {};
+        DWORD sz = MAX_PATH;
+        if (SUCCEEDED(AssocQueryStringW(ASSOCF_INIT_BYEXENAME, ASSOCSTR_EXECUTABLE, exeName, nullptr, buf, &sz))) {
+            addEditor(name, buf);
+        } else if (SearchPathW(nullptr, exeName, nullptr, MAX_PATH, buf, nullptr) > 0) {
+            addEditor(name, buf);
+        }
+    }
+
+    IEnumAssocHandlers* pEnum = nullptr;
+    if (SUCCEEDED(SHAssocEnumHandlers(L".txt", ASSOC_FILTER_RECOMMENDED, &pEnum)) && pEnum) {
+        IAssocHandler* h = nullptr;
+        ULONG fetched = 0;
+        while (pEnum->Next(1, &h, &fetched) == S_OK && fetched == 1) {
+            LPWSTR uiName = nullptr;
+            LPWSTR rawPath = nullptr;
+            if (SUCCEEDED(h->GetUIName(&uiName)) && SUCCEEDED(h->GetName(&rawPath))) {
+                if (GetFileAttributesW(rawPath) != INVALID_FILE_ATTRIBUTES) {
+                    addEditor(uiName, rawPath);
+                } else {
+                    WCHAR resolved[MAX_PATH] = {};
+                    DWORD sz = MAX_PATH;
+                    if (SUCCEEDED(AssocQueryStringW(ASSOCF_INIT_BYEXENAME, ASSOCSTR_EXECUTABLE, rawPath, nullptr, resolved, &sz))) {
+                        addEditor(uiName, resolved);
+                    }
+                }
+            }
+            if (uiName) CoTaskMemFree(uiName);
+            if (rawPath) CoTaskMemFree(rawPath);
+            h->Release();
+        }
+        pEnum->Release();
+    }
+
+    WCHAR sysDir[MAX_PATH] = {};
+    GetSystemDirectoryW(sysDir, MAX_PATH);
+    addEditor(L"Notepad", std::wstring(sysDir) + L"\\notepad.exe");
+    return editors;
+}
+
+DWORD WINAPI EditorRefreshThreadProc(LPVOID param) {
+    HMODULE hModPin = static_cast<HMODULE>(param);
+    HRESULT hrCom = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    auto fresh = ScanInstalledEditorsSync();
+    {
+        auto& st = EditorCache();
+        std::lock_guard<std::mutex> lock(st.mtx);
+        st.editors = std::move(fresh);
+        st.lastScanTick = GetTickCount64();
+        st.refreshInFlight.store(false, std::memory_order_release);
+    }
+    if (SUCCEEDED(hrCom)) CoUninitialize();
+    if (hModPin) {
+        FreeLibraryAndExitThread(hModPin, 0);
+    }
+    return 0;
+}
+
+std::vector<std::pair<std::wstring, std::wstring>> DiscoverInstalledEditors() {
+    constexpr ULONGLONG kEditorCacheTtlMs = 600000; // 10 minutes
+    auto& st = EditorCache();
+    {
+        std::lock_guard<std::mutex> lock(st.mtx);
+        if (!st.editors.empty()) {
+            ULONGLONG age = GetTickCount64() - st.lastScanTick;
+            if (age >= kEditorCacheTtlMs && !st.refreshInFlight.exchange(true, std::memory_order_acq_rel)) {
+                HMODULE hPin = nullptr;
+                if (GetModuleHandleExW(
+                        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                        reinterpret_cast<LPCWSTR>(&EditorRefreshThreadProc),
+                        &hPin)) {
+                    HANDLE hThread = CreateThread(nullptr, 0, EditorRefreshThreadProc, hPin, 0, nullptr);
+                    if (hThread) {
+                        CloseHandle(hThread);
+                    } else {
+                        FreeLibrary(hPin);
+                        st.refreshInFlight.store(false, std::memory_order_release);
+                    }
+                } else {
+                    st.refreshInFlight.store(false, std::memory_order_release);
+                }
+            }
+            return st.editors;
+        }
+    }
+
+    // First-ever scan in this Explorer process
+    auto fresh = ScanInstalledEditorsSync();
+    {
+        std::lock_guard<std::mutex> lock(st.mtx);
+        st.editors = fresh;
+        st.lastScanTick = GetTickCount64();
+    }
+    return fresh;
+}
 
 // ============================================================================
 // Modern Windows 11 Context Menu (IExplorerCommand)
-// Multi-slot native top-level architecture:
-//   Each top-level command or category gets its own native Win11 root slot,
-//   so every category renders as a 100% native Windows 11 Fluent cascading submenu!
 // ============================================================================
 
 struct LeafSpec {
-    std::wstring id;
     std::wstring title;
     std::wstring iconPath;
-    std::wstring tooltip;
+    std::wstring editorExePath;
+    const xmf::MenuItem* item = nullptr; // Points into precomputed config (kept alive by shared_ptr)
     bool separatorBefore = false;
     bool isDirectEditor = false;
-    std::wstring editorExePath;
-    xmf::MenuItem itemCopy;
     ModifierSnapshot modifiers;
 };
 
 class LeafCommand final : public IExplorerCommand, public IObjectWithSite {
 public:
-    LeafCommand(LeafSpec spec, xmf::AppConfig configSnapshot)
-        : spec_(std::move(spec)), config_(std::move(configSnapshot)) {
+    LeafCommand(LeafSpec spec, std::shared_ptr<const PrecomputedConfig> cfg)
+        : spec_(std::move(spec)), cfg_(std::move(cfg)) {
         ++g_objects;
     }
     ~LeafCommand() {
@@ -345,7 +739,7 @@ public:
     }
     IFACEMETHODIMP GetIcon(IShellItemArray*, LPWSTR* icon) override {
         if (!icon) return E_POINTER;
-        if (!config_.appearance.showIcons || spec_.iconPath.empty()) {
+        if (!cfg_->config.appearance.showIcons || spec_.iconPath.empty()) {
             *icon = nullptr;
             return E_NOTIMPL;
         }
@@ -353,11 +747,11 @@ public:
     }
     IFACEMETHODIMP GetToolTip(IShellItemArray*, LPWSTR* tip) override {
         if (!tip) return E_POINTER;
-        if (spec_.tooltip.empty()) {
+        if (!spec_.item || spec_.item->description.empty()) {
             *tip = nullptr;
             return E_NOTIMPL;
         }
-        return SHStrDupW(spec_.tooltip.c_str(), tip);
+        return SHStrDupW(spec_.item->description.c_str(), tip);
     }
     IFACEMETHODIMP GetCanonicalName(GUID* guid) override {
         if (!guid) return E_POINTER;
@@ -370,9 +764,18 @@ public:
             *state = ECS_ENABLED;
             return S_OK;
         }
-        xmf::SelectionContext ctx = ExtractContext(items, site_);
-        spec_.modifiers.ApplyTo(ctx);
-        *state = xmf::MatchesContext(spec_.itemCopy, ctx) ? ECS_ENABLED : ECS_HIDDEN;
+        if (!spec_.item) {
+            *state = ECS_HIDDEN;
+            return S_OK;
+        }
+        // Fast-path modifier check before touching COM IShellItemArray
+        ModifierSnapshot mod = spec_.modifiers.WithCurrent();
+        if (!MatchesModifierKeyFast(*spec_.item, mod)) {
+            *state = ECS_HIDDEN;
+            return S_OK;
+        }
+        SelectionProbe probe(items, mod);
+        *state = MatchesProbe(*spec_.item, probe) ? ECS_ENABLED : ECS_HIDDEN;
         return S_OK;
     }
     IFACEMETHODIMP Invoke(IShellItemArray* items, IBindCtx*) override {
@@ -380,8 +783,8 @@ public:
         spec_.modifiers.ApplyTo(ctx);
         if (spec_.isDirectEditor && !spec_.editorExePath.empty()) {
             LaunchHost(L"--open-editor", spec_.editorExePath, ctx);
-        } else {
-            LaunchHost(L"--invoke", spec_.id, ctx);
+        } else if (spec_.item) {
+            LaunchHost(L"--invoke", spec_.item->id, ctx);
         }
         return S_OK;
     }
@@ -411,7 +814,7 @@ public:
 private:
     std::atomic_ulong refs_{1};
     LeafSpec spec_;
-    xmf::AppConfig config_;
+    std::shared_ptr<const PrecomputedConfig> cfg_;
     IUnknown* site_ = nullptr;
 };
 
@@ -519,12 +922,13 @@ public:
     IFACEMETHODIMP GetTitle(IShellItemArray*, LPWSTR* name) override {
         if (!name) return E_POINTER;
         EnsureLoaded();
-        if (IsSingleRootMode()) {
-            std::wstring title = config_->appearance.rootMenuTitle.empty() ? L"xMenuForge" : config_->appearance.rootMenuTitle;
-            return SHStrDupW(title.c_str(), name);
+        if (cfg_->singleRootMode) {
+            const auto& t = cfg_->config.appearance.rootMenuTitle;
+            return SHStrDupW(t.empty() ? L"xMenuForge" : t.c_str(), name);
         }
         if (isOverflowSlot_) {
-            std::wstring title = config_->appearance.rootMenuTitle.empty() ? L"xMenuForge" : (config_->appearance.rootMenuTitle + L" More");
+            const auto& t = cfg_->config.appearance.rootMenuTitle;
+            std::wstring title = t.empty() ? L"xMenuForge" : (t + L" More");
             return SHStrDupW(title.c_str(), name);
         }
         if (boundItem_) {
@@ -536,26 +940,25 @@ public:
     IFACEMETHODIMP GetIcon(IShellItemArray*, LPWSTR* icon) override {
         if (!icon) return E_POINTER;
         EnsureLoaded();
-        if (!config_->appearance.showIcons) {
+        if (!cfg_->config.appearance.showIcons) {
             *icon = nullptr;
             return E_NOTIMPL;
         }
-        std::wstring spec = config_->appearance.rootMenuIcon;
-        if (!IsSingleRootMode() && !isOverflowSlot_ && boundItem_ && !boundItem_->icon.empty()) {
-            spec = boundItem_->icon;
+        const std::wstring* resolved = &cfg_->resolvedRootIcon;
+        if (!cfg_->singleRootMode && !isOverflowSlot_ && boundItem_ && !boundItem_->icon.empty()) {
+            resolved = &cfg_->GetResolvedIcon(boundItem_->icon);
         }
-        std::wstring resolved = ResolveIconPathCached(spec, config_->appearance);
-        if (resolved.empty()) {
+        if (resolved->empty()) {
             *icon = nullptr;
             return E_NOTIMPL;
         }
-        return SHStrDupW(resolved.c_str(), icon);
+        return SHStrDupW(resolved->c_str(), icon);
     }
 
     IFACEMETHODIMP GetToolTip(IShellItemArray*, LPWSTR* tip) override {
         if (!tip) return E_POINTER;
         EnsureLoaded();
-        if (!IsSingleRootMode() && !isOverflowSlot_ && boundItem_ && !boundItem_->description.empty()) {
+        if (!cfg_->singleRootMode && !isOverflowSlot_ && boundItem_ && !boundItem_->description.empty()) {
             return SHStrDupW(boundItem_->description.c_str(), tip);
         }
         return SHStrDupW(L"xMenuForge", tip);
@@ -570,34 +973,34 @@ public:
     IFACEMETHODIMP GetState(IShellItemArray* items, BOOL, EXPCMDSTATE* state) override {
         if (!state) return E_POINTER;
         EnsureLoaded();
-        if (!config_->integrations.modernContextMenuEnabled) {
+        if (!cfg_->config.integrations.modernContextMenuEnabled) {
             *state = ECS_HIDDEN;
             return S_OK;
         }
 
-        xmf::SelectionContext ctx = ExtractContext(items, site_);
-        modifiers_.ApplyTo(ctx);
-
-        if (IsSingleRootMode()) {
+        if (cfg_->singleRootMode) {
             if (slotIndex_ != 0) {
                 *state = ECS_HIDDEN;
                 return S_OK;
             }
-            *state = xmf::HasAnyVisibleCommand(*config_, L"", ctx) ? ECS_ENABLED : ECS_HIDDEN;
+            SelectionProbe probe(items, modifiers_);
+            *state = HasAnyVisibleCommandFast(*cfg_, L"", probe) ? ECS_ENABLED : ECS_HIDDEN;
             return S_OK;
         }
 
         // Direct Root mode
         if (isOverflowSlot_) {
+            SelectionProbe probe(items, modifiers_);
             bool any = false;
-            for (size_t i = kMaxRootSlots - 1; i < topItems_.size(); ++i) {
-                const auto* it = topItems_[i];
+            const auto& topItems = cfg_->topItems;
+            for (size_t i = kMaxRootSlots - 1; i < topItems.size(); ++i) {
+                const auto* it = topItems[i];
                 if (it->kind == xmf::ItemKind::Category) {
-                    if (xmf::MatchesContext(*it, ctx) && xmf::HasAnyVisibleCommand(*config_, it->id, ctx)) {
+                    if (MatchesModifierKeyFast(*it, probe.Modifiers()) && HasAnyVisibleCommandFast(*cfg_, it->id, probe)) {
                         any = true;
                         break;
                     }
-                } else if (xmf::MatchesContext(*it, ctx)) {
+                } else if (MatchesProbe(*it, probe)) {
                     any = true;
                     break;
                 }
@@ -611,21 +1014,28 @@ public:
             return S_OK;
         }
 
+        // Fast-path modifier key check before touching COM IShellItemArray!
+        ModifierSnapshot mod = modifiers_.WithCurrent();
+        if (!MatchesModifierKeyFast(*boundItem_, mod)) {
+            *state = ECS_HIDDEN;
+            return S_OK;
+        }
+
+        SelectionProbe probe(items, mod);
         if (boundItem_->kind == xmf::ItemKind::Category) {
-            bool vis = xmf::MatchesContext(*boundItem_, ctx) && xmf::HasAnyVisibleCommand(*config_, boundItem_->id, ctx);
-            *state = vis ? ECS_ENABLED : ECS_HIDDEN;
-        } else if (HasEnabledChildren(*config_, boundItem_->id)) {
-            bool vis = xmf::MatchesContext(*boundItem_, ctx) || xmf::HasAnyVisibleCommand(*config_, boundItem_->id, ctx);
+            *state = HasAnyVisibleCommandFast(*cfg_, boundItem_->id, probe) ? ECS_ENABLED : ECS_HIDDEN;
+        } else if (cfg_->HasEnabledChildren(boundItem_->id)) {
+            bool vis = MatchesProbe(*boundItem_, probe) || HasAnyVisibleCommandFast(*cfg_, boundItem_->id, probe);
             *state = vis ? ECS_ENABLED : ECS_HIDDEN;
         } else {
-            *state = xmf::MatchesContext(*boundItem_, ctx) ? ECS_ENABLED : ECS_HIDDEN;
+            *state = MatchesProbe(*boundItem_, probe) ? ECS_ENABLED : ECS_HIDDEN;
         }
         return S_OK;
     }
 
     IFACEMETHODIMP Invoke(IShellItemArray* items, IBindCtx*) override {
         EnsureLoaded();
-        if (!IsSingleRootMode() && !isOverflowSlot_ && boundItem_ && boundItem_->kind == xmf::ItemKind::Command) {
+        if (!cfg_->singleRootMode && !isOverflowSlot_ && boundItem_ && boundItem_->kind == xmf::ItemKind::Command) {
             xmf::SelectionContext ctx = ExtractContext(items, site_);
             modifiers_.ApplyTo(ctx);
             LaunchHost(L"--invoke", boundItem_->id, ctx);
@@ -636,7 +1046,7 @@ public:
     IFACEMETHODIMP GetFlags(EXPCMDFLAGS* flags) override {
         if (!flags) return E_POINTER;
         EnsureLoaded();
-        if (IsSingleRootMode()) {
+        if (cfg_->singleRootMode) {
             *flags = (slotIndex_ == 0) ? ECF_HASSUBCOMMANDS : ECF_DEFAULT;
             return S_OK;
         }
@@ -649,90 +1059,12 @@ public:
             *flags = ECF_HASSUBCOMMANDS;
             return S_OK;
         }
-        if (boundItem_ && boundItem_->kind == xmf::ItemKind::Command && HasEnabledChildren(*config_, boundItem_->id)) {
+        if (boundItem_ && boundItem_->kind == xmf::ItemKind::Command && cfg_->HasEnabledChildren(boundItem_->id)) {
             *flags = static_cast<EXPCMDFLAGS>(ECF_HASSUBCOMMANDS | ECF_HASSPLITBUTTON);
             return S_OK;
         }
         *flags = ECF_DEFAULT;
         return S_OK;
-    }
-
-    static std::vector<std::pair<std::wstring, std::wstring>> DiscoverInstalledEditors() {
-        static std::mutex edMtx;
-        static ULONGLONG lastScanTick = 0;
-        static std::vector<std::pair<std::wstring, std::wstring>> cachedEditors;
-        {
-            std::lock_guard<std::mutex> lock(edMtx);
-            if (!cachedEditors.empty() && (GetTickCount64() - lastScanTick) < 60000) {
-                return cachedEditors;
-            }
-        }
-
-        std::vector<std::pair<std::wstring, std::wstring>> editors;
-        auto addEditor = [&](const std::wstring& name, const std::wstring& exe) {
-            if (exe.empty() || !PathFileExistsW(exe.c_str())) return;
-            const wchar_t* newFile = PathFindFileNameW(exe.c_str());
-            for (const auto& e : editors) {
-                if (_wcsicmp(e.second.c_str(), exe.c_str()) == 0 ||
-                    _wcsicmp(e.first.c_str(), name.c_str()) == 0 ||
-                    _wcsicmp(PathFindFileNameW(e.second.c_str()), newFile) == 0) {
-                    return;
-                }
-            }
-            editors.emplace_back(name, exe);
-        };
-
-        const std::pair<const wchar_t*, const wchar_t*> common[] = {
-            {L"Visual Studio Code", L"code.exe"},
-            {L"Notepad++", L"notepad++.exe"},
-            {L"Sublime Text", L"sublime_text.exe"},
-            {L"Cursor", L"cursor.exe"},
-        };
-        for (const auto& [name, exeName] : common) {
-            WCHAR buf[MAX_PATH] = {};
-            DWORD sz = MAX_PATH;
-            if (SUCCEEDED(AssocQueryStringW(ASSOCF_INIT_BYEXENAME, ASSOCSTR_EXECUTABLE, exeName, nullptr, buf, &sz))) {
-                addEditor(name, buf);
-            } else if (SearchPathW(nullptr, exeName, nullptr, MAX_PATH, buf, nullptr) > 0) {
-                addEditor(name, buf);
-            }
-        }
-
-        // Scan recommended Windows .txt handlers
-        IEnumAssocHandlers* pEnum = nullptr;
-        if (SUCCEEDED(SHAssocEnumHandlers(L".txt", ASSOC_FILTER_RECOMMENDED, &pEnum)) && pEnum) {
-            IAssocHandler* h = nullptr;
-            ULONG fetched = 0;
-            while (pEnum->Next(1, &h, &fetched) == S_OK && fetched == 1) {
-                LPWSTR uiName = nullptr;
-                LPWSTR rawPath = nullptr;
-                if (SUCCEEDED(h->GetUIName(&uiName)) && SUCCEEDED(h->GetName(&rawPath))) {
-                    if (PathFileExistsW(rawPath)) {
-                        addEditor(uiName, rawPath);
-                    } else {
-                        WCHAR resolved[MAX_PATH] = {};
-                        DWORD sz = MAX_PATH;
-                        if (SUCCEEDED(AssocQueryStringW(ASSOCF_INIT_BYEXENAME, ASSOCSTR_EXECUTABLE, rawPath, nullptr, resolved, &sz))) {
-                            addEditor(uiName, resolved);
-                        }
-                    }
-                }
-                if (uiName) CoTaskMemFree(uiName);
-                if (rawPath) CoTaskMemFree(rawPath);
-                h->Release();
-            }
-            pEnum->Release();
-        }
-
-        WCHAR sysDir[MAX_PATH] = {};
-        GetSystemDirectoryW(sysDir, MAX_PATH);
-        addEditor(L"Notepad", std::wstring(sysDir) + L"\\notepad.exe");
-        {
-            std::lock_guard<std::mutex> lock(edMtx);
-            cachedEditors = editors;
-            lastScanTick = GetTickCount64();
-        }
-        return editors;
     }
 
     IFACEMETHODIMP EnumSubCommands(IEnumExplorerCommand** commands) override {
@@ -745,16 +1077,14 @@ public:
 
         auto pushLeaf = [&](const xmf::MenuItem& item, const std::wstring& prefix) {
             LeafSpec spec;
-            spec.id = item.id;
-            spec.title = prefix + item.title;
-            spec.iconPath = ResolveIconPathCached(item.icon, config_->appearance);
-            spec.tooltip = item.description;
+            spec.title = prefix.empty() ? item.title : (prefix + item.title);
+            spec.iconPath = cfg_->GetResolvedIcon(item.icon);
+            spec.item = &item;
             spec.separatorBefore = pendingSeparator && !built.empty();
-            spec.itemCopy = item;
             spec.modifiers = modifiers_;
             pendingSeparator = false;
 
-            auto* cmd = new (std::nothrow) LeafCommand(std::move(spec), *config_);
+            auto* cmd = new (std::nothrow) LeafCommand(std::move(spec), cfg_);
             if (cmd) {
                 if (site_) cmd->SetSite(site_);
                 built.push_back(cmd);
@@ -762,13 +1092,7 @@ public:
         };
 
         auto flattenChildren = [&](const std::wstring& parentId, const std::wstring& prefix, auto& self) -> void {
-            std::vector<const xmf::MenuItem*> kids;
-            for (const auto& it : config_->items) {
-                if (it.enabled && it.parentId == parentId) kids.push_back(&it);
-            }
-            std::stable_sort(kids.begin(), kids.end(), [](const xmf::MenuItem* a, const xmf::MenuItem* b) {
-                return a->order < b->order;
-            });
+            const auto& kids = cfg_->GetChildren(parentId);
             for (const auto* k : kids) {
                 if (k->kind == xmf::ItemKind::Separator) {
                     pendingSeparator = true;
@@ -782,12 +1106,13 @@ public:
             }
         };
 
-        if (IsSingleRootMode()) {
+        if (cfg_->singleRootMode) {
             if (slotIndex_ != 0) return E_NOTIMPL;
             flattenChildren(L"", L"", flattenChildren);
         } else if (isOverflowSlot_) {
-            for (size_t i = kMaxRootSlots - 1; i < topItems_.size(); ++i) {
-                const auto* it = topItems_[i];
+            const auto& topItems = cfg_->topItems;
+            for (size_t i = kMaxRootSlots - 1; i < topItems.size(); ++i) {
+                const auto* it = topItems[i];
                 if (it->kind == xmf::ItemKind::Category) {
                     pendingSeparator = true;
                     flattenChildren(it->id, it->title + L" / ", flattenChildren);
@@ -797,15 +1122,16 @@ public:
                 }
             }
         } else if (boundItem_ && boundItem_->builtIn && boundItem_->builtInAction == L"edit_with") {
-            for (const auto& [edName, edExe] : DiscoverInstalledEditors()) {
+            auto editors = DiscoverInstalledEditors();
+            built.reserve(editors.size());
+            for (const auto& [edName, edExe] : editors) {
                 LeafSpec spec;
-                spec.id = L"builtin.edit_with";
                 spec.title = edName;
                 spec.iconPath = edExe + L",0";
                 spec.isDirectEditor = true;
                 spec.editorExePath = edExe;
                 spec.modifiers = modifiers_;
-                auto* cmd = new (std::nothrow) LeafCommand(std::move(spec), *config_);
+                auto* cmd = new (std::nothrow) LeafCommand(std::move(spec), cfg_);
                 if (cmd) {
                     if (site_) cmd->SetSite(site_);
                     built.push_back(cmd);
@@ -813,9 +1139,7 @@ public:
             }
         } else if (boundItem_ && boundItem_->kind == xmf::ItemKind::Category) {
             flattenChildren(boundItem_->id, L"", flattenChildren);
-        } else if (boundItem_ && boundItem_->kind == xmf::ItemKind::Command && HasEnabledChildren(*config_, boundItem_->id)) {
-            // Include the parent command itself first so it remains directly accessible
-            // even on Windows 11 builds where MenuFlyout ignores ECF_HASSPLITBUTTON.
+        } else if (boundItem_ && boundItem_->kind == xmf::ItemKind::Command && cfg_->HasEnabledChildren(boundItem_->id)) {
             pushLeaf(*boundItem_, L"");
             pendingSeparator = true;
             flattenChildren(boundItem_->id, L"", flattenChildren);
@@ -845,21 +1169,17 @@ public:
     }
 
 private:
-    bool IsSingleRootMode() const {
-        return config_ && (config_->appearance.modernSubmenuMode == L"single" ||
-                           config_->appearance.modernSubmenuMode == L"flatten");
-    }
-
     void EnsureLoaded() {
         if (loaded_) return;
-        config_ = GetCachedConfig(&topItems_);
+        cfg_ = GetCachedConfig();
         loaded_ = true;
 
-        if (topItems_.size() > static_cast<size_t>(kMaxRootSlots) && slotIndex_ == kMaxRootSlots - 1) {
+        const auto& topItems = cfg_->topItems;
+        if (topItems.size() > static_cast<size_t>(kMaxRootSlots) && slotIndex_ == kMaxRootSlots - 1) {
             isOverflowSlot_ = true;
             boundItem_ = nullptr;
-        } else if (static_cast<size_t>(slotIndex_) < topItems_.size()) {
-            boundItem_ = topItems_[slotIndex_];
+        } else if (static_cast<size_t>(slotIndex_) < topItems.size()) {
+            boundItem_ = topItems[slotIndex_];
         } else {
             boundItem_ = nullptr;
         }
@@ -868,24 +1188,49 @@ private:
     std::atomic_ulong refs_{1};
     int slotIndex_ = 0;
     IUnknown* site_ = nullptr;
-    std::shared_ptr<const xmf::AppConfig> config_;
+    std::shared_ptr<const PrecomputedConfig> cfg_;
     bool loaded_ = false;
-    std::vector<const xmf::MenuItem*> topItems_;
     const xmf::MenuItem* boundItem_ = nullptr;
     bool isOverflowSlot_ = false;
     ModifierSnapshot modifiers_;
 };
 
 // ============================================================================
-// Classic Context Menu (IContextMenu + IShellExtInit) — Full recursive HMENU
+// Classic Context Menu (IContextMenu + IShellExtInit) — Cached Icon Bitmaps
 // ============================================================================
 
-HBITMAP LoadMenuIconBitmap(const std::wstring& iconPath) {
+struct IconBitmapCacheState {
+    std::mutex mtx;
+    std::unordered_map<std::wstring, HBITMAP> bitmaps;
+
+    void Clear() {
+        std::lock_guard<std::mutex> lock(mtx);
+        for (auto& [_, bmp] : bitmaps) {
+            if (bmp) DeleteObject(bmp);
+        }
+        bitmaps.clear();
+    }
+};
+
+IconBitmapCacheState& IconBitmapCache() {
+    static IconBitmapCacheState st;
+    return st;
+}
+
+HBITMAP GetCachedMenuIconBitmap(const std::wstring& iconPath) {
     if (iconPath.empty()) return nullptr;
     int cx = GetSystemMetrics(SM_CXSMICON);
     int cy = GetSystemMetrics(SM_CYSMICON);
     if (cx <= 0) cx = 16;
     if (cy <= 0) cy = 16;
+
+    std::wstring cacheKey = iconPath + L"|" + std::to_wstring(cx) + L"x" + std::to_wstring(cy);
+    auto& cache = IconBitmapCache();
+    {
+        std::lock_guard<std::mutex> lock(cache.mtx);
+        auto it = cache.bitmaps.find(cacheKey);
+        if (it != cache.bitmaps.end()) return it->second;
+    }
 
     HICON hIcon = static_cast<HICON>(LoadImageW(nullptr, iconPath.c_str(), IMAGE_ICON, cx, cy, LR_LOADFROMFILE));
     if (!hIcon) {
@@ -901,42 +1246,45 @@ HBITMAP LoadMenuIconBitmap(const std::wstring& iconPath) {
             hIcon = hSmall;
         }
     }
-    if (!hIcon) return nullptr;
 
-    HDC hdcScreen = GetDC(nullptr);
-    HDC hdcMem = CreateCompatibleDC(hdcScreen);
     HBITMAP hBmp = nullptr;
-    if (hdcMem) {
-        BITMAPINFO bmi{};
-        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bmi.bmiHeader.biWidth = cx;
-        bmi.bmiHeader.biHeight = cy;
-        bmi.bmiHeader.biPlanes = 1;
-        bmi.bmiHeader.biBitCount = 32;
-        bmi.bmiHeader.biCompression = BI_RGB;
-        void* bits = nullptr;
-        hBmp = CreateDIBSection(hdcMem, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-        if (hBmp && bits) {
-            HGDIOBJ old = SelectObject(hdcMem, hBmp);
-            DrawIconEx(hdcMem, 0, 0, hIcon, cx, cy, 0, nullptr, DI_NORMAL);
-            SelectObject(hdcMem, old);
+    if (hIcon) {
+        HDC hdcScreen = GetDC(nullptr);
+        HDC hdcMem = CreateCompatibleDC(hdcScreen);
+        if (hdcMem) {
+            BITMAPINFO bmi{};
+            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bmi.bmiHeader.biWidth = cx;
+            bmi.bmiHeader.biHeight = cy;
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+            void* bits = nullptr;
+            hBmp = CreateDIBSection(hdcMem, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+            if (hBmp && bits) {
+                HGDIOBJ old = SelectObject(hdcMem, hBmp);
+                DrawIconEx(hdcMem, 0, 0, hIcon, cx, cy, 0, nullptr, DI_NORMAL);
+                SelectObject(hdcMem, old);
+            }
+            DeleteDC(hdcMem);
         }
-        DeleteDC(hdcMem);
+        ReleaseDC(nullptr, hdcScreen);
+        DestroyIcon(hIcon);
     }
-    ReleaseDC(nullptr, hdcScreen);
-    DestroyIcon(hIcon);
+
+    std::lock_guard<std::mutex> lock(cache.mtx);
+    auto [it, inserted] = cache.bitmaps.emplace(std::move(cacheKey), hBmp);
+    if (!inserted && hBmp) {
+        DeleteObject(hBmp);
+        return it->second;
+    }
     return hBmp;
 }
 
 class ClassicMenu final : public IContextMenu, public IShellExtInit {
 public:
     ClassicMenu() { ++g_objects; }
-    ~ClassicMenu() {
-        for (HBITMAP b : bitmaps_) {
-            if (b) DeleteObject(b);
-        }
-        --g_objects;
-    }
+    ~ClassicMenu() { --g_objects; }
 
     IFACEMETHODIMP QueryInterface(REFIID riid, void** out) override {
         if (!out) return E_POINTER;
@@ -969,6 +1317,7 @@ public:
                 HDROP hDrop = static_cast<HDROP>(GlobalLock(stm.hGlobal));
                 if (hDrop) {
                     UINT count = DragQueryFileW(hDrop, 0xFFFFFFFF, nullptr, 0);
+                    ctx_.paths.reserve(count);
                     for (UINT i = 0; i < count; ++i) {
                         UINT len = DragQueryFileW(hDrop, i, nullptr, 0);
                         std::wstring path(len, L'\0');
@@ -984,7 +1333,7 @@ public:
         if (ctx_.paths.empty() && pidlFolder) {
             WCHAR path[MAX_PATH] = {};
             if (SHGetPathFromIDListW(pidlFolder, path)) {
-                ctx_.paths.push_back(path);
+                ctx_.paths.emplace_back(path);
                 ctx_.isBackground = true;
             }
         }
@@ -1000,28 +1349,20 @@ public:
     IFACEMETHODIMP QueryContextMenu(HMENU hmenu, UINT indexMenu, UINT idCmdFirst, UINT idCmdLast, UINT uFlags) override {
         if (uFlags & CMF_DEFAULTONLY) return MAKE_HRESULT(SEVERITY_SUCCESS, FACILITY_NULL, 0);
 
-        config_ = GetCachedConfig();
-        if (!config_ || !config_->integrations.classicContextMenuEnabled) {
+        cfg_ = GetCachedConfig();
+        if (!cfg_ || !cfg_->config.integrations.classicContextMenuEnabled) {
             return MAKE_HRESULT(SEVERITY_SUCCESS, FACILITY_NULL, 0);
         }
 
         ModifierSnapshot::Capture().ApplyTo(ctx_);
-
-        for (HBITMAP b : bitmaps_) {
-            if (b) DeleteObject(b);
-        }
-        bitmaps_.clear();
         actions_.clear();
 
         UINT nextOffset = 0;
-        bool singleRoot = (config_->appearance.modernSubmenuMode == L"single_root" ||
-                           config_->appearance.modernSubmenuMode == L"flyout");
-
-        if (singleRoot) {
+        if (cfg_->singleRootMode) {
             HMENU rootSub = BuildSubmenu(L"", idCmdFirst, idCmdLast, nextOffset);
             if (!rootSub) return MAKE_HRESULT(SEVERITY_SUCCESS, FACILITY_NULL, 0);
 
-            std::wstring rootTitle = config_->appearance.rootMenuTitle.empty() ? L"xMenuForge" : config_->appearance.rootMenuTitle;
+            std::wstring rootTitle = cfg_->config.appearance.rootMenuTitle.empty() ? L"xMenuForge" : cfg_->config.appearance.rootMenuTitle;
             MENUITEMINFOW mii{};
             mii.cbSize = sizeof(mii);
             mii.fMask = MIIM_SUBMENU | MIIM_STRING | MIIM_ID;
@@ -1030,17 +1371,14 @@ public:
             mii.dwTypeData = rootTitle.data();
             actions_.push_back({});
 
-            if (config_->appearance.showIcons) {
-                std::wstring iconPath = ResolveIconPathCached(config_->appearance.rootMenuIcon, config_->appearance);
-                if (HBITMAP bmp = LoadMenuIconBitmap(iconPath)) {
+            if (cfg_->config.appearance.showIcons) {
+                if (HBITMAP bmp = GetCachedMenuIconBitmap(cfg_->resolvedRootIcon)) {
                     mii.fMask |= MIIM_BITMAP;
                     mii.hbmpItem = bmp;
-                    bitmaps_.push_back(bmp);
                 }
             }
             InsertMenuItemW(hmenu, indexMenu, TRUE, &mii);
         } else {
-            // Direct Root mode: exact 1:1 mirror of the Windows 11 top-level menu
             UINT pos = indexMenu;
             PopulateMenu(hmenu, pos, L"", idCmdFirst, idCmdLast, nextOffset);
             if (nextOffset == 0) return MAKE_HRESULT(SEVERITY_SUCCESS, FACILITY_NULL, 0);
@@ -1070,8 +1408,16 @@ private:
         std::wstring payload;
     };
 
+    void ApplyCachedIcon(MENUITEMINFOW& mii, const std::wstring& resolvedPath) const {
+        if (!cfg_->config.appearance.showIcons || resolvedPath.empty()) return;
+        if (HBITMAP bmp = GetCachedMenuIconBitmap(resolvedPath)) {
+            mii.fMask |= MIIM_BITMAP;
+            mii.hbmpItem = bmp;
+        }
+    }
+
     HMENU BuildEditWithSubmenu(UINT idCmdFirst, UINT idCmdLast, UINT& nextOffset) {
-        auto editors = SlotCommand::DiscoverInstalledEditors();
+        auto editors = DiscoverInstalledEditors();
         if (editors.empty()) return nullptr;
 
         HMENU sub = CreatePopupMenu();
@@ -1085,14 +1431,7 @@ private:
             mii.wID = idCmdFirst + nextOffset++;
             mii.dwTypeData = title.data();
             actions_.push_back({true, ed.second});
-
-            if (config_->appearance.showIcons) {
-                if (HBITMAP bmp = LoadMenuIconBitmap(ed.second + L",0")) {
-                    mii.fMask |= MIIM_BITMAP;
-                    mii.hbmpItem = bmp;
-                    bitmaps_.push_back(bmp);
-                }
-            }
+            ApplyCachedIcon(mii, ed.second + L",0");
             InsertMenuItemW(sub, pos++, TRUE, &mii);
         }
         if (pos == 0) {
@@ -1103,7 +1442,7 @@ private:
     }
 
     UINT PopulateMenu(HMENU targetMenu, UINT& pos, const std::wstring& parentId, UINT idCmdFirst, UINT idCmdLast, UINT& nextOffset) {
-        auto children = xmf::GetVisibleChildren(*config_, parentId, ctx_);
+        auto children = GetVisibleChildrenFast(*cfg_, parentId, ctx_);
         UINT added = 0;
         for (const auto* item : children) {
             if (idCmdFirst + nextOffset >= idCmdLast) break;
@@ -1125,14 +1464,7 @@ private:
                 mii.hSubMenu = nested;
                 mii.dwTypeData = title.data();
                 actions_.push_back({});
-                if (config_->appearance.showIcons) {
-                    std::wstring iconPath = ResolveIconPathCached(item->icon, config_->appearance);
-                    if (HBITMAP bmp = LoadMenuIconBitmap(iconPath)) {
-                        mii.fMask |= MIIM_BITMAP;
-                        mii.hbmpItem = bmp;
-                        bitmaps_.push_back(bmp);
-                    }
-                }
+                ApplyCachedIcon(mii, cfg_->GetResolvedIcon(item->icon));
                 InsertMenuItemW(targetMenu, pos++, TRUE, &mii);
                 ++added;
             } else if (item->builtIn && item->builtInAction == L"edit_with") {
@@ -1146,20 +1478,12 @@ private:
                 mii.hSubMenu = edSub;
                 mii.dwTypeData = title.data();
                 actions_.push_back({});
-                if (config_->appearance.showIcons) {
-                    std::wstring iconPath = ResolveIconPathCached(item->icon, config_->appearance);
-                    if (HBITMAP bmp = LoadMenuIconBitmap(iconPath)) {
-                        mii.fMask |= MIIM_BITMAP;
-                        mii.hbmpItem = bmp;
-                        bitmaps_.push_back(bmp);
-                    }
-                }
+                ApplyCachedIcon(mii, cfg_->GetResolvedIcon(item->icon));
                 InsertMenuItemW(targetMenu, pos++, TRUE, &mii);
                 ++added;
-            } else if (HasEnabledChildren(*config_, item->id)) {
+            } else if (cfg_->HasEnabledChildren(item->id)) {
                 HMENU cmdSub = CreatePopupMenu();
                 UINT subPos = 0;
-                // Parent command itself at top of submenu
                 if (xmf::MatchesContext(*item, ctx_) && idCmdFirst + nextOffset < idCmdLast) {
                     std::wstring selfTitle = item->title;
                     MENUITEMINFOW selfMii{};
@@ -1168,17 +1492,9 @@ private:
                     selfMii.wID = idCmdFirst + nextOffset++;
                     selfMii.dwTypeData = selfTitle.data();
                     actions_.push_back({false, item->id});
-                    if (config_->appearance.showIcons) {
-                        std::wstring iconPath = ResolveIconPathCached(item->icon, config_->appearance);
-                        if (HBITMAP bmp = LoadMenuIconBitmap(iconPath)) {
-                            selfMii.fMask |= MIIM_BITMAP;
-                            selfMii.hbmpItem = bmp;
-                            bitmaps_.push_back(bmp);
-                        }
-                    }
+                    ApplyCachedIcon(selfMii, cfg_->GetResolvedIcon(item->icon));
                     InsertMenuItemW(cmdSub, subPos++, TRUE, &selfMii);
                 }
-                UINT childStart = subPos;
                 if (subPos > 0) {
                     MENUITEMINFOW sepMii{};
                     sepMii.cbSize = sizeof(sepMii);
@@ -1189,7 +1505,6 @@ private:
                 UINT childAdded = PopulateMenu(cmdSub, subPos, item->id, idCmdFirst, idCmdLast, nextOffset);
                 if (childAdded == 0) {
                     DestroyMenu(cmdSub);
-                    // Fall back to regular clickable leaf if no child items match this context
                     if (xmf::MatchesContext(*item, ctx_) && idCmdFirst + nextOffset < idCmdLast) {
                         std::wstring title = item->title;
                         MENUITEMINFOW mii{};
@@ -1198,21 +1513,11 @@ private:
                         mii.wID = idCmdFirst + nextOffset++;
                         mii.dwTypeData = title.data();
                         actions_.push_back({false, item->id});
-                        if (config_->appearance.showIcons) {
-                            std::wstring iconPath = ResolveIconPathCached(item->icon, config_->appearance);
-                            if (HBITMAP bmp = LoadMenuIconBitmap(iconPath)) {
-                                mii.fMask |= MIIM_BITMAP;
-                                mii.hbmpItem = bmp;
-                                bitmaps_.push_back(bmp);
-                            }
-                        }
+                        ApplyCachedIcon(mii, cfg_->GetResolvedIcon(item->icon));
                         InsertMenuItemW(targetMenu, pos++, TRUE, &mii);
                         ++added;
                     }
                 } else {
-                    if (childStart == 0) {
-                        // no separator needed
-                    }
                     std::wstring title = item->title;
                     MENUITEMINFOW mii{};
                     mii.cbSize = sizeof(mii);
@@ -1221,14 +1526,7 @@ private:
                     mii.hSubMenu = cmdSub;
                     mii.dwTypeData = title.data();
                     actions_.push_back({});
-                    if (config_->appearance.showIcons) {
-                        std::wstring iconPath = ResolveIconPathCached(item->icon, config_->appearance);
-                        if (HBITMAP bmp = LoadMenuIconBitmap(iconPath)) {
-                            mii.fMask |= MIIM_BITMAP;
-                            mii.hbmpItem = bmp;
-                            bitmaps_.push_back(bmp);
-                        }
-                    }
+                    ApplyCachedIcon(mii, cfg_->GetResolvedIcon(item->icon));
                     InsertMenuItemW(targetMenu, pos++, TRUE, &mii);
                     ++added;
                 }
@@ -1240,14 +1538,7 @@ private:
                 mii.wID = idCmdFirst + nextOffset++;
                 mii.dwTypeData = title.data();
                 actions_.push_back({false, item->id});
-                if (config_->appearance.showIcons) {
-                    std::wstring iconPath = ResolveIconPathCached(item->icon, config_->appearance);
-                    if (HBITMAP bmp = LoadMenuIconBitmap(iconPath)) {
-                        mii.fMask |= MIIM_BITMAP;
-                        mii.hbmpItem = bmp;
-                        bitmaps_.push_back(bmp);
-                    }
-                }
+                ApplyCachedIcon(mii, cfg_->GetResolvedIcon(item->icon));
                 InsertMenuItemW(targetMenu, pos++, TRUE, &mii);
                 ++added;
             }
@@ -1267,9 +1558,8 @@ private:
 
     std::atomic_ulong refs_{1};
     xmf::SelectionContext ctx_;
-    std::shared_ptr<const xmf::AppConfig> config_;
+    std::shared_ptr<const PrecomputedConfig> cfg_;
     std::vector<ClassicAction> actions_;
-    std::vector<HBITMAP> bitmaps_;
 };
 
 class ClassFactory final : public IClassFactory {
@@ -1323,10 +1613,12 @@ private:
 
 } // namespace
 
-BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
+BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID lpvReserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         g_hModule = hModule;
         DisableThreadLibraryCalls(hModule);
+    } else if (reason == DLL_PROCESS_DETACH && lpvReserved == nullptr) {
+        IconBitmapCache().Clear();
     }
     return TRUE;
 }

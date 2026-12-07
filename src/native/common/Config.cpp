@@ -39,33 +39,40 @@ std::wstring Utf8ToWide(const std::string& s) {
 }
 
 std::wstring GetAppDataDir() {
-    PWSTR path = nullptr;
-    std::wstring dir;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &path)) && path) {
-        dir = std::wstring(path) + L"\\xMenuForge";
-        CoTaskMemFree(path);
-    } else {
-        WCHAR envBuf[MAX_PATH] = {};
-        if (GetEnvironmentVariableW(L"LOCALAPPDATA", envBuf, MAX_PATH) > 0) {
-            dir = std::wstring(envBuf) + L"\\xMenuForge";
+    static const std::wstring cached = []() {
+        PWSTR path = nullptr;
+        std::wstring dir;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &path)) && path) {
+            dir = std::wstring(path) + L"\\xMenuForge";
+            CoTaskMemFree(path);
         } else {
-            dir = L"C:\\ProgramData\\xMenuForge";
+            WCHAR envBuf[MAX_PATH] = {};
+            if (GetEnvironmentVariableW(L"LOCALAPPDATA", envBuf, MAX_PATH) > 0) {
+                dir = std::wstring(envBuf) + L"\\xMenuForge";
+            } else {
+                dir = L"C:\\ProgramData\\xMenuForge";
+            }
         }
-    }
-    std::error_code ec;
-    fs::create_directories(dir, ec);
-    return dir;
+        std::error_code ec;
+        fs::create_directories(dir, ec);
+        return dir;
+    }();
+    return cached;
 }
 
 std::wstring GetConfigPath() {
-    return GetAppDataDir() + L"\\config.json";
+    static const std::wstring cached = GetAppDataDir() + L"\\config.json";
+    return cached;
 }
 
 std::wstring GetLogsDir() {
-    std::wstring dir = GetAppDataDir() + L"\\logs";
-    std::error_code ec;
-    fs::create_directories(dir, ec);
-    return dir;
+    static const std::wstring cached = []() {
+        std::wstring dir = GetAppDataDir() + L"\\logs";
+        std::error_code ec;
+        fs::create_directories(dir, ec);
+        return dir;
+    }();
+    return cached;
 }
 
 std::wstring GetExecutionLogPath() {
@@ -687,28 +694,31 @@ std::wstring ResolveIconPath(const std::wstring& iconSpec, const AppearanceConfi
     else if (appearance.iconTheme == L"dark") useDark = true;
     else useDark = theme::IsSystemDarkMode();
 
-    std::wstring themeFolder = useDark ? L"Dark" : L"Light";
+    const wchar_t* themeFolder = useDark ? L"Dark" : L"Light";
 
     WCHAR modPath[MAX_PATH] = {};
     if (GetModuleFileNameW(hModule, modPath, MAX_PATH) == 0) return iconSpec;
     PathRemoveFileSpecW(modPath);
-    fs::path baseDir(modPath);
+    std::wstring baseDir(modPath);
+    if (!baseDir.empty() && baseDir.back() != L'\\') baseDir.push_back(L'\\');
 
-    std::wstring rel = iconSpec;
     std::wstring themeCandidate;
-    if (rel.rfind(L"Icons\\", 0) == 0) {
-        themeCandidate = L"Icons\\" + themeFolder + L"\\" + rel.substr(6);
-    } else if (rel.rfind(L"Assets\\", 0) == 0) {
-        themeCandidate = L"Icons\\" + themeFolder + L"\\" + rel.substr(7);
+    if (iconSpec.rfind(L"Icons\\", 0) == 0) {
+        themeCandidate = baseDir + L"Icons\\" + themeFolder + L"\\" + iconSpec.substr(6);
+    } else if (iconSpec.rfind(L"Assets\\", 0) == 0) {
+        themeCandidate = baseDir + L"Icons\\" + themeFolder + L"\\" + iconSpec.substr(7);
     } else {
-        themeCandidate = L"Icons\\" + themeFolder + L"\\" + rel;
+        themeCandidate = baseDir + L"Icons\\" + themeFolder + L"\\" + iconSpec;
     }
 
-    fs::path p1 = baseDir / themeCandidate;
-    if (fs::exists(p1)) return p1.wstring();
+    if (GetFileAttributesW(themeCandidate.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        return themeCandidate;
+    }
 
-    fs::path p2 = baseDir / rel;
-    if (fs::exists(p2)) return p2.wstring();
+    std::wstring fallback = baseDir + iconSpec;
+    if (GetFileAttributesW(fallback.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        return fallback;
+    }
 
     return iconSpec;
 }

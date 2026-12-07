@@ -1,20 +1,34 @@
 #include "FileTypes.h"
-#include <algorithm>
 #include <cwctype>
-#include <filesystem>
 #include <unordered_map>
 
 namespace xmf {
 
-std::wstring NormalizeExtension(const std::wstring& extOrPath) {
-    std::wstring ext = extOrPath;
-    if (ext.find(L'\\') != std::wstring::npos || ext.find(L'/') != std::wstring::npos) {
-        ext = std::filesystem::path(ext).extension().wstring();
-    } else if (!ext.empty() && ext[0] != L'.') {
-        ext = L"." + ext;
+static std::wstring ExtractExtensionLower(const std::wstring& s) {
+    if (s.empty()) return {};
+    size_t sep = s.find_last_of(L"\\/");
+    size_t start = (sep == std::wstring::npos) ? 0 : sep + 1;
+    size_t dot = s.find_last_of(L'.');
+    std::wstring ext;
+    if (sep != std::wstring::npos) {
+        // Full/relative path: only take extension after last separator
+        if (dot == std::wstring::npos || dot <= start) return {};
+        ext = s.substr(dot);
+    } else if (dot != std::wstring::npos) {
+        ext = s.substr(dot);
+    } else {
+        ext.reserve(s.size() + 1);
+        ext.push_back(L'.');
+        ext.append(s);
     }
-    std::transform(ext.begin(), ext.end(), ext.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+    for (wchar_t& c : ext) {
+        c = static_cast<wchar_t>(std::towlower(c));
+    }
     return ext;
+}
+
+std::wstring NormalizeExtension(const std::wstring& extOrPath) {
+    return ExtractExtensionLower(extOrPath);
 }
 
 std::wstring GetFileCategoryForExtension(const std::wstring& rawExt) {
@@ -54,13 +68,13 @@ std::wstring GetFileCategoryForExtension(const std::wstring& rawExt) {
         {L".com", L"Executables"}, {L".scr", L"Executables"}, {L".dll", L"Executables"}
     };
 
-    std::wstring ext = NormalizeExtension(rawExt);
+    std::wstring ext = ExtractExtensionLower(rawExt);
     auto it = kMap.find(ext);
     return it != kMap.end() ? it->second : L"Other";
 }
 
 std::wstring GetFileCategoryForPath(const std::wstring& path) {
-    return GetFileCategoryForExtension(std::filesystem::path(path).extension().wstring());
+    return GetFileCategoryForExtension(path);
 }
 
 std::vector<std::wstring> GetAllFileCategories() {
