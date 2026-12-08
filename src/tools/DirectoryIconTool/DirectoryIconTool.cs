@@ -457,7 +457,7 @@ namespace DirectoryIconTool
 
         private void BtnRestartExplorer_Click(object sender, EventArgs e)
         {
-            if (MessageBox.Show("This will close and restart Windows Explorer. Any open folder windows will be closed. Continue?", "Restart Explorer", MessageBoxButtons.YesNo) == DialogResult.Yes)
+            if (DarkMessageBox.Show("This will close and restart Windows Explorer. Any open folder windows will be closed. Continue?", "Restart Explorer", MessageBoxButtons.YesNo) == DialogResult.Yes)
             {
                 try
                 {
@@ -472,7 +472,7 @@ namespace DirectoryIconTool
                 }
                 catch (Exception ex)
                 {
-                    MessageBox.Show("Error restarting explorer: " + ex.Message);
+                    DarkMessageBox.Show("Error restarting explorer: " + ex.Message);
                 }
             }
         }
@@ -526,11 +526,11 @@ namespace DirectoryIconTool
             string folderPath = txtFolderPath.Text;
             if (string.IsNullOrEmpty(folderPath) || !Directory.Exists(folderPath))
             {
-                MessageBox.Show("Please select a valid folder first.", "Reset Default", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                DarkMessageBox.Show("Please select a valid folder first.", "Reset Default", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
-            if (MessageBox.Show("This will reset the folder icon and desktop.ini to default. Continue?", "Reset to Default", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+            if (DarkMessageBox.Show("This will reset the folder icon and desktop.ini to default. Continue?", "Reset to Default", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
             {
                 try
                 {
@@ -550,12 +550,12 @@ namespace DirectoryIconTool
                         Marshal.FreeHGlobal(pathPtr);
                     }
 
-                    MessageBox.Show("Folder reset to default successfully!", "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    DarkMessageBox.Show("Folder reset to default successfully!", "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     lblStatus.Text = "Reset to default complete.";
                 }
                 catch (Exception ex)
                 {
-                    MessageBox.Show("Error resetting folder: " + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    DarkMessageBox.Show("Error resetting folder: " + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     lblStatus.Text = "Reset failed.";
                 }
             }
@@ -565,7 +565,7 @@ namespace DirectoryIconTool
         {
             if (string.IsNullOrEmpty(txtFolderPath.Text) || string.IsNullOrEmpty(txtIconPath.Text))
             {
-                MessageBox.Show("Please select both a folder and an icon.");
+                DarkMessageBox.Show("Please select both a folder and an icon.");
                 return;
             }
 
@@ -593,7 +593,7 @@ namespace DirectoryIconTool
 
                 if (!Directory.Exists(folderPath))
                 {
-                    MessageBox.Show("Target folder does not exist.");
+                    DarkMessageBox.Show("Target folder does not exist.");
                     return;
                 }
 
@@ -648,12 +648,12 @@ namespace DirectoryIconTool
                 }
 
                 LoadFolderAttributes(folderPath);
-                MessageBox.Show("Icon applied successfully!", "Success");
+                DarkMessageBox.Show("Icon applied successfully!", "Success");
                 lblStatus.Text = "Applied successfully.";
             }
             catch (Exception ex)
             {
-                MessageBox.Show("Error: " + ex.Message + "\n\nMake sure to run as Administrator.");
+                DarkMessageBox.Show("Error: " + ex.Message + "\n\nMake sure to run as Administrator.");
                 lblStatus.Text = "Failed.";
             }
         }
