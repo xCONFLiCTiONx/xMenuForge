@@ -8,7 +8,6 @@
 #include <gdiplus.h>
 #include <iphlpapi.h>
 #include <icmpapi.h>
-#include <restartmanager.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
@@ -37,7 +36,6 @@
 #pragma comment(lib, "iphlpapi.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "oleaut32.lib")
-#pragma comment(lib, "rstrtmgr.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "virtdisk.lib")
@@ -100,19 +98,6 @@ static void SetClipboardText(const std::wstring& text) {
         }
     }
     CloseClipboard();
-}
-
-static std::wstring GetClipboardText() {
-    std::wstring text;
-    if (!OpenClipboard(nullptr)) return text;
-    if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
-        if (LPCWSTR p = static_cast<LPCWSTR>(GlobalLock(h))) {
-            text = p;
-            GlobalUnlock(h);
-        }
-    }
-    CloseClipboard();
-    return text;
 }
 
 static bool RunProcessCapture(const std::wstring& cmdLine, std::wstring& outText, DWORD& outExitCode, DWORD timeoutMs = 60000) {
@@ -674,90 +659,6 @@ static int DoLockFile(const SelectionContext& ctx) {
                            L"\r\n\r\nNo other process can read, write, or delete this file while this window is open.\r\n\r\nClick Close to release the lock.");
     CloseHandle(hFile);
     return 0;
-}
-
-static int DoLockCheck(const SelectionContext& ctx) {
-    if (ctx.paths.empty()) return 1;
-    DWORD session = 0;
-    WCHAR key[CCH_RM_SESSION_KEY + 1] = {};
-    if (RmStartSession(&session, 0, key) != ERROR_SUCCESS) return 1;
-
-    std::vector<LPCWSTR> files;
-    for (const auto& p : ctx.paths) files.push_back(p.c_str());
-    RmRegisterResources(session, static_cast<UINT>(files.size()), files.data(), 0, nullptr, 0, nullptr);
-
-    UINT needed = 0, count = 0;
-    DWORD rebootReason = RmRebootReasonNone;
-    DWORD res = RmGetList(session, &needed, &count, nullptr, &rebootReason);
-
-    std::wostringstream oss;
-    oss << L"Target: " << ctx.paths[0] << L"\r\n\r\n";
-    if (res == ERROR_MORE_DATA && needed > 0) {
-        std::vector<RM_PROCESS_INFO> infos(needed);
-        count = needed;
-        if (RmGetList(session, &needed, &count, infos.data(), &rebootReason) == ERROR_SUCCESS) {
-            oss << L"Locking processes found (" << count << L"):\r\n\r\n";
-            for (UINT i = 0; i < count; ++i) {
-                DWORD pid = infos[i].Process.dwProcessId;
-                std::wstring procPath = L"(path unavailable)";
-                HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-                if (hProc) {
-                    WCHAR buf[MAX_PATH] = {};
-                    DWORD sz = MAX_PATH;
-                    if (QueryFullProcessImageNameW(hProc, 0, buf, &sz)) procPath = buf;
-                    CloseHandle(hProc);
-                }
-                oss << L"PID:  " << pid << L"\r\n"
-                    << L"Name: " << infos[i].strAppName << L"\r\n"
-                    << L"Path: " << procPath << L"\r\n\r\n";
-            }
-        }
-    } else {
-        oss << L"No locking processes found.";
-    }
-    RmEndSession(session);
-    ShowDarkTextDialog(L"xMenuForge — File Lock Check", oss.str());
-    return 0;
-}
-
-static int DoSearchClipboard(const std::wstring& targetDir) {
-    if (targetDir.empty()) return 1;
-    std::wstring query = GetClipboardText();
-    while (!query.empty() && (query.back() == L'\r' || query.back() == L'\n' || query.back() == L' ')) query.pop_back();
-    while (!query.empty() && (query.front() == L'\r' || query.front() == L'\n' || query.front() == L' ')) query.erase(query.begin());
-    if (query.empty()) {
-        ShowDarkTextDialog(L"xMenuForge — Search", L"Clipboard is empty. Copy a file or folder name first.");
-        return 1;
-    }
-
-    std::wstring qLower = query;
-    std::transform(qLower.begin(), qLower.end(), qLower.begin(), ::towlower);
-    std::wstring exactMatch, partialMatch;
-
-    std::error_code ec;
-    for (auto it = fs::recursive_directory_iterator(targetDir, fs::directory_options::skip_permission_denied, ec);
-         it != fs::recursive_directory_iterator(); it.increment(ec)) {
-        std::wstring name = it->path().filename().wstring();
-        std::wstring nLower = name;
-        std::transform(nLower.begin(), nLower.end(), nLower.begin(), ::towlower);
-        if (nLower == qLower) {
-            exactMatch = it->path().wstring();
-            break;
-        }
-        if (partialMatch.empty() && nLower.find(qLower) != std::wstring::npos) {
-            partialMatch = it->path().wstring();
-        }
-    }
-
-    std::wstring found = !exactMatch.empty() ? exactMatch : partialMatch;
-    if (!found.empty()) {
-        std::wstring args = L"/select,\"" + found + L"\"";
-        AllowSetForegroundWindow(ASFW_ANY);
-        ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
-        return 0;
-    }
-    ShowDarkTextDialog(L"xMenuForge — Search", L"No matching file or folder found for:\r\n" + query + L"\r\n\r\nIn:\r\n" + targetDir);
-    return 1;
 }
 
 static int DoSetHiddenFilesVisibility(bool showHidden) {
@@ -1387,14 +1288,6 @@ bool TryRunExtendedBuiltIn(
         outExitCode = DoLockFile(ctx);
         return true;
     }
-    if (act == L"lock_check") {
-        outExitCode = DoLockCheck(ctx);
-        return true;
-    }
-    if (act == L"search_clipboard") {
-        outExitCode = DoSearchClipboard(targetDir);
-        return true;
-    }
     if (act == L"show_hidden_files") {
         outExitCode = DoSetHiddenFilesVisibility(true);
         return true;
@@ -1476,7 +1369,7 @@ bool TryRunExtendedBuiltIn(
         outExitCode = DoViewSqliteDb(ctx);
         return true;
     }
-    if (act == L"directory_icon_tool" || act == L"unlock_files") {
+    if (act == L"directory_icon_tool" || act == L"unlock_files" || act == L"lock_check") {
         WCHAR hostBuf[MAX_PATH] = {};
         if (GetModuleFileNameW(nullptr, hostBuf, MAX_PATH) == 0) {
             outExitCode = 1;
@@ -1494,7 +1387,7 @@ bool TryRunExtendedBuiltIn(
             ? targetDir
             : (!ctx.paths.empty() ? ctx.paths[0] : targetDir);
         std::wstring params = target.empty() ? L"" : (L"\"" + target + L"\"");
-        const wchar_t* verb = (act == L"unlock_files") ? L"runas" : L"open";
+        const wchar_t* verb = (act == L"unlock_files" || act == L"lock_check") ? L"runas" : L"open";
         AllowSetForegroundWindow(ASFW_ANY);
         HINSTANCE res = ShellExecuteW(
             nullptr,

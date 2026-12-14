@@ -176,7 +176,7 @@ public static class ConfigService
         AddCategory("cat.07517bed", "More Tools", @"Icons\System Folders.ico", "none", "", false);
         AddBuiltIn("builtin.copy_name", "Copy Name", "Copy selected file or folder names to clipboard", @"Icons\Copy Name.ico", "copy_name", true, true, false, "cat.07517bed");
         AddBuiltIn("builtin.copy_path", "Copy Path", "Copy full paths of selected items to clipboard", @"Icons\Copy Path.ico", "copy_path", true, true, false, "cat.07517bed");
-        AddBuiltIn("builtin.copy_file_contents", "Copy File Contents", "Read file text directly to clipboard", @"C:\Windows\System32\imageres.dll,90", "copy_file_contents", true, false, false, "cat.07517bed");
+        AddBuiltIn("builtin.copy_file_contents", "Copy File Contents", "Read file text directly to clipboard", @"C:\WINDOWS\System32\imageres.dll,229", "copy_file_contents", true, false, false, "cat.07517bed");
         AddBuiltIn("builtin.copy_sha256", "Copy File Hash (SHA-256)", "Compute SHA-256 hash natively and copy to clipboard", @"C:\Windows\System32\imageres.dll,77", "copy_sha256", true, false, false, "cat.07517bed");
         AddBuiltIn("builtin.copy_tree_view", "Copy Tree View", "Copy recursive folder tree paths to clipboard", @"C:\Windows\System32\imageres.dll,7", "copy_tree_view", false, true, true, "cat.07517bed");
         AddBuiltIn("builtin.directory_icon_tool", "Directory Icon Tool", "Customize folder icons and desktop.ini attributes", @"Icons\Directory Icon Tool.ico", "directory_icon_tool", false, true, true, "cat.07517bed");
@@ -188,8 +188,7 @@ public static class ConfigService
                      [".html", ".htm", ".svg", ".pdf", ".webp", ".png", ".jpg", ".jpeg", ".gif", ".txt", ".json", ".xml"]);
         AddBuiltIn("builtin.paste_to_file", "Paste to File", "Save clipboard text directly into a file here", @"Icons\Paste to File.ico", "paste_to_file", false, false, true, "cat.07517bed");
         AddBuiltIn("builtin.rotate_image", "Rotate Image", "Rotate selected image 90° clockwise in place", @"C:\Windows\System32\imageres.dll,67", "rotate_image", true, false, false, "cat.07517bed", "none", ["Images"]);
-        AddBuiltIn("builtin.search_clipboard", "Search from clipboard", "Search folder recursively for the name on your clipboard", @"C:\Windows\System32\imageres.dll,168", "search_clipboard", false, true, true, "cat.07517bed");
-        AddBuiltIn("builtin.unlock_files", "Unlock Files", "Find and close open file/folder locks natively", @"Icons\Unlock Files.ico", "unlock_files", true, true, true, "cat.07517bed");
+        AddBuiltIn("builtin.unlock_files", "Unlock Files", "Inspect locking processes & handles and unlock or kill them natively", @"Icons\Unlock Files.ico", "unlock_files", true, true, true, "cat.07517bed");
         AddBuiltIn("builtin.unzip_here", "Unzip Here", "Extract archive into a subfolder of the same name", @"C:\Windows\System32\imageres.dll,165", "unzip_here", true, false, false, "cat.07517bed", "none", null, [".zip"]);
         AddCustomApp("app.antigravity", "Open in Antigravity", "Open file or folder in Antigravity IDE",
                      $"{antigravityExe},0", antigravityExe, "\"{path}\"", true, true, true, false, "cat.07517bed", "none");
@@ -205,7 +204,7 @@ public static class ConfigService
         // System Tools (Hold Ctrl)
         AddCategory("cat.file_tools", "System Tools", @"Icons\Take Ownership.ico", "ctrl");
         AddBuiltIn("builtin.add_to_path", "Add Folder to System PATH", "Append selected folder to Machine PATH", @"C:\Windows\System32\imageres.dll,89", "add_to_path", false, true, true, "cat.file_tools");
-        AddBuiltIn("builtin.lock_check", "Check File Locks", "Show processes locking this file via Restart Manager", @"C:\Windows\System32\imageres.dll,54", "lock_check", true, true, false, "cat.file_tools");
+        AddBuiltIn("builtin.lock_check", "Check File Locks", "Inspect file handles and processes locking this file, with option to kill or unlock", @"C:\Windows\System32\imageres.dll,54", "lock_check", true, true, false, "cat.file_tools");
         AddBuiltIn("builtin.clear_icon_cache", "Clear Icon Cache", "Rebuild Windows icon cache and refresh Explorer", @"C:\Windows\System32\imageres.dll,16", "clear_icon_cache", false, false, true, "cat.file_tools");
         AddBuiltIn("builtin.clear_print_queue", "Clear Print Queue", "Stop spooler, clear stuck print jobs, restart spooler", @"C:\Windows\System32\imageres.dll,45", "clear_print_queue", false, false, true, "cat.file_tools");
         AddBuiltIn("builtin.create_junction", "Create Junction...", "Create an NTFS directory junction to this folder", @"C:\Windows\System32\imageres.dll,166", "create_junction", false, true, false, "cat.file_tools");

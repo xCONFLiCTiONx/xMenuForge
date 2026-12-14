@@ -284,7 +284,7 @@ AppConfig CreateDefaultConfig() {
     addBuiltIn(L"builtin.copy_path", L"Copy Path", L"Copy full paths of selected items to clipboard",
                L"Icons\\Copy Path.ico", L"copy_path", true, true, false, L"cat.07517bed");
     addBuiltIn(L"builtin.copy_file_contents", L"Copy File Contents", L"Read file text directly to clipboard",
-               L"C:\\Windows\\System32\\imageres.dll,90", L"copy_file_contents", true, false, false, L"cat.07517bed");
+               L"C:\\WINDOWS\\System32\\imageres.dll,229", L"copy_file_contents", true, false, false, L"cat.07517bed");
     addBuiltIn(L"builtin.copy_sha256", L"Copy File Hash (SHA-256)", L"Compute SHA-256 hash natively and copy to clipboard",
                L"C:\\Windows\\System32\\imageres.dll,77", L"copy_sha256", true, false, false, L"cat.07517bed");
     addBuiltIn(L"builtin.copy_tree_view", L"Copy Tree View", L"Copy recursive folder tree paths to clipboard",
@@ -302,9 +302,7 @@ AppConfig CreateDefaultConfig() {
                L"Icons\\Paste to File.ico", L"paste_to_file", false, false, true, L"cat.07517bed");
     addBuiltIn(L"builtin.rotate_image", L"Rotate Image", L"Rotate selected image 90° clockwise in place",
                L"C:\\Windows\\System32\\imageres.dll,67", L"rotate_image", true, false, false, L"cat.07517bed", L"none", {L"Images"});
-    addBuiltIn(L"builtin.search_clipboard", L"Search from clipboard", L"Search folder recursively for the name on your clipboard",
-               L"C:\\Windows\\System32\\imageres.dll,168", L"search_clipboard", false, true, true, L"cat.07517bed");
-    addBuiltIn(L"builtin.unlock_files", L"Unlock Files", L"Find and close open file/folder locks natively",
+    addBuiltIn(L"builtin.unlock_files", L"Unlock Files", L"Inspect locking processes & handles and unlock or kill them natively",
                L"Icons\\Unlock Files.ico", L"unlock_files", true, true, true, L"cat.07517bed");
     addBuiltIn(L"builtin.unzip_here", L"Unzip Here", L"Extract archive into a subfolder of the same name",
                L"C:\\Windows\\System32\\imageres.dll,165", L"unzip_here", true, false, false, L"cat.07517bed", L"none", {}, {L".zip"});
@@ -329,7 +327,7 @@ AppConfig CreateDefaultConfig() {
     addCategory(L"cat.file_tools", L"System Tools", L"Icons\\Take Ownership.ico", L"ctrl");
     addBuiltIn(L"builtin.add_to_path", L"Add Folder to System PATH", L"Append selected folder to Machine PATH",
                L"C:\\Windows\\System32\\imageres.dll,89", L"add_to_path", false, true, true, L"cat.file_tools");
-    addBuiltIn(L"builtin.lock_check", L"Check File Locks", L"Show processes locking this file via Restart Manager",
+    addBuiltIn(L"builtin.lock_check", L"Check File Locks", L"Inspect file handles and processes locking this file, with option to kill or unlock",
                L"C:\\Windows\\System32\\imageres.dll,54", L"lock_check", true, true, false, L"cat.file_tools");
     addBuiltIn(L"builtin.clear_icon_cache", L"Clear Icon Cache", L"Rebuild Windows icon cache and refresh Explorer",
                L"C:\\Windows\\System32\\imageres.dll,16", L"clear_icon_cache", false, false, true, L"cat.file_tools");
